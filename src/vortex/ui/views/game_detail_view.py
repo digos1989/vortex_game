@@ -1,0 +1,1305 @@
+"""Game Detail Workspace with live i18n and 5 complete tabs: Trainers, Scanner, Saves, Mods, Map & Guides."""
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ...core.config import get_data_dir
+from ...core.database import Database, new_id, now_iso
+from ...core.models import Game, GuideNote, MapAsset, MapPin, TrainerMod
+from ...localization import fmt_bytes, fmt_datetime, fmt_playtime, tr
+from ...services.mod_manager import ModManager
+from ...services.save_manager import SaveManager, detect_save_directory
+from ...services.trainer_engine import TrainerEngine
+from ...win32.process import find_process_for_game, list_running_processes, set_process_priority
+from ..icons import make_icon
+from ..theme import TOKENS
+from ..widgets.hotkey_edit import HotkeyEdit
+from ..widgets.map_canvas import PIN_COLORS, MapCanvas
+from ..widgets.toggle_switch import ToggleSwitch
+from ..widgets.ui_kit import EmptyState, StatusBadge
+from .scanner_panel import ScannerPanel
+
+_PRIO_OPTIONS = (
+    ("normal", "common.priority_normal"),
+    ("above_normal", "common.priority_above_normal"),
+    ("high", "common.priority_high"),
+)
+
+_MOD_TYPE_OPTIONS = (
+    ("toggle_freeze", "mod_editor.type_toggle_freeze"),
+    ("precision_slider", "mod_editor.type_precision_slider"),
+    ("set_value", "mod_editor.type_set_value"),
+    ("increment", "mod_editor.type_increment"),
+)
+
+_MAP_CAT_KEYS = (
+    ("Collectible", "maps.cat_collectible"),
+    ("Boss", "maps.cat_boss"),
+    ("Quest", "maps.cat_quest"),
+    ("Waypoint", "maps.cat_waypoint"),
+    ("Secret", "maps.cat_secret"),
+    ("Resource", "maps.cat_resource"),
+)
+
+
+class _ModEditorDialog(QDialog):
+    def __init__(self, game_id: str, existing: Optional[TrainerMod] = None, parent=None) -> None:
+        super().__init__(parent)
+        self.game_id = game_id
+        self.existing = existing
+        self.setWindowTitle(tr("mod_editor.title_edit") if existing else tr("mod_editor.title_new"))
+        self.setMinimumWidth(460)
+
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.name_edit = QLineEdit(existing.name if existing else "")
+        self.cat_edit = QLineEdit(existing.category if existing else "General")
+
+        self.mod_type_combo = QComboBox()
+        for m_id, m_key in _MOD_TYPE_OPTIONS:
+            self.mod_type_combo.addItem(tr(m_key), m_id)
+        if existing:
+            idx = self.mod_type_combo.findData(existing.mod_type)
+            if idx >= 0:
+                self.mod_type_combo.setCurrentIndex(idx)
+
+        self.val_type_combo = QComboBox()
+        self.val_type_combo.addItems(["int32", "int64", "float", "double", "int16", "int8", "bytes"])
+        if existing:
+            self.val_type_combo.setCurrentText(existing.value_type)
+
+        self.addr_edit = QLineEdit(existing.address_expr if existing else "0x0")
+        self.addr_edit.setPlaceholderText(tr("mod_editor.address_placeholder"))
+        self.target_edit = QLineEdit(str(existing.target_value) if existing else "100")
+
+        self.min_spin = QDoubleSpinBox()
+        self.min_spin.setRange(-1e9, 1e9)
+        self.min_spin.setValue(existing.min_value if existing else 0.0)
+
+        self.max_spin = QDoubleSpinBox()
+        self.max_spin.setRange(-1e9, 1e9)
+        self.max_spin.setValue(existing.max_value if existing else 1000.0)
+
+        self.step_spin = QDoubleSpinBox()
+        self.step_spin.setRange(0.01, 1e6)
+        self.step_spin.setValue(existing.step if existing else 1.0)
+
+        self.hotkey_edit = HotkeyEdit(existing.hotkey if existing else "")
+        self.desc_edit = QLineEdit(existing.description if existing else "")
+
+        form.addRow(tr("mod_editor.name"), self.name_edit)
+        form.addRow(tr("mod_editor.category"), self.cat_edit)
+        form.addRow(tr("mod_editor.mod_type"), self.mod_type_combo)
+        form.addRow(tr("mod_editor.value_type"), self.val_type_combo)
+        form.addRow(tr("mod_editor.address"), self.addr_edit)
+        form.addRow(tr("mod_editor.target_value"), self.target_edit)
+        form.addRow(tr("mod_editor.min_val"), self.min_spin)
+        form.addRow(tr("mod_editor.max_val"), self.max_spin)
+        form.addRow(tr("mod_editor.step_val"), self.step_spin)
+        form.addRow(tr("mod_editor.hotkey"), self.hotkey_edit)
+        form.addRow(tr("mod_editor.description"), self.desc_edit)
+        lay.addLayout(form)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        if btns.button(QDialogButtonBox.StandardButton.Ok):
+            btns.button(QDialogButtonBox.StandardButton.Ok).setText(tr("common.ok"))
+        if btns.button(QDialogButtonBox.StandardButton.Cancel):
+            btns.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("common.cancel"))
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def build_mod(self) -> Optional[TrainerMod]:
+        name = self.name_edit.text().strip()
+        if not name:
+            return None
+        return TrainerMod(
+            id=self.existing.id if self.existing else new_id(),
+            game_id=self.game_id,
+            name=name,
+            category=self.cat_edit.text().strip() or "General",
+            mod_type=str(self.mod_type_combo.currentData() or "toggle_freeze"),
+            value_type=self.val_type_combo.currentText(),
+            address_expr=self.addr_edit.text().strip() or "0x0",
+            target_value=self.target_edit.text().strip() or "0",
+            min_value=self.min_spin.value(),
+            max_value=self.max_spin.value(),
+            step=self.step_spin.value(),
+            hotkey=self.hotkey_edit.hotkey(),
+            enabled=self.existing.enabled if self.existing else False,
+            description=self.desc_edit.text().strip(),
+        )
+
+
+class _ProcessPickerDialog(QDialog):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("process_picker.title"))
+        self.resize(620, 440)
+        self.selected: Optional[tuple[int, str]] = None
+
+        lay = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("process_picker.search_placeholder"))
+        self.search.textChanged.connect(self._load)
+        lay.addWidget(self.search)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels([
+            tr("process_picker.col_pid"),
+            tr("process_picker.col_name"),
+            tr("process_picker.col_ram"),
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(lambda *_: self._choose())
+        lay.addWidget(self.table, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        if btns.button(QDialogButtonBox.StandardButton.Ok):
+            btns.button(QDialogButtonBox.StandardButton.Ok).setText(tr("common.ok"))
+        if btns.button(QDialogButtonBox.StandardButton.Cancel):
+            btns.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("common.cancel"))
+        btns.accepted.connect(self._choose)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+        self._load()
+
+    def _load(self) -> None:
+        q = self.search.text().strip().lower()
+        procs = [p for p in list_running_processes() if not q or q in p.name.lower()][:150]
+        self.table.setRowCount(len(procs))
+        for r, p in enumerate(procs):
+            it = QTableWidgetItem(str(p.pid))
+            it.setData(Qt.ItemDataRole.UserRole, (p.pid, p.name))
+            self.table.setItem(r, 0, it)
+            self.table.setItem(r, 1, QTableWidgetItem(p.name))
+            self.table.setItem(r, 2, QTableWidgetItem(f"{p.ram_mb:.1f}"))
+
+    def _choose(self) -> None:
+        row = self.table.currentRow()
+        if row >= 0:
+            self.selected = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            self.accept()
+
+
+class _BannerHeader(QFrame):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(138)
+        self._hero_pm: Optional[QPixmap] = None
+        self.setStyleSheet("border-radius: 14px; border: 1px solid #271F42;")
+
+    def set_hero(self, path: str) -> None:
+        if path and Path(path).exists():
+            pm = QPixmap(path)
+            self._hero_pm = pm if not pm.isNull() else None
+        else:
+            self._hero_pm = None
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect()
+        if self._hero_pm:
+            scaled = self._hero_pm.scaled(
+                rect.size(),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = max(0, (scaled.width() - rect.width()) // 2)
+            sy = max(0, (scaled.height() - rect.height()) // 2)
+            p.drawPixmap(0, 0, scaled.copy(sx, sy, rect.width(), rect.height()))
+            scrim = QLinearGradient(0, 0, rect.width(), 0)
+            scrim.setColorAt(0.0, QColor(7, 6, 11, 236))
+            scrim.setColorAt(0.65, QColor(13, 11, 20, 200))
+            scrim.setColorAt(1.0, QColor(7, 6, 11, 222))
+            p.fillRect(rect, scrim)
+        else:
+            grad = QLinearGradient(0, 0, rect.width(), rect.height())
+            grad.setColorAt(0.0, QColor("#1D1433"))
+            grad.setColorAt(1.0, QColor("#0B0912"))
+            p.fillRect(rect, grad)
+        p.end()
+
+
+class GameDetailView(QWidget):
+    launch_requested = Signal(str)
+    hotkeys_refresh_requested = Signal()
+    status_toast = Signal(str, str)
+    back_requested = Signal()
+
+    def __init__(
+        self,
+        db: Database,
+        engine: TrainerEngine,
+        save_mgr: SaveManager,
+        mod_mgr: ModManager,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.engine = engine
+        self.save_mgr = save_mgr
+        self.mod_mgr = mod_mgr
+        self.game: Optional[Game] = None
+        self._live_labels: dict[str, QLabel] = {}
+        self._current_map_id: Optional[str] = None
+        self._current_guide_id: Optional[str] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 16, 24, 16)
+        root.setSpacing(12)
+
+        # Banner
+        self.banner = _BannerHeader()
+        blay = QHBoxLayout(self.banner)
+        blay.setContentsMargins(20, 16, 20, 16)
+        blay.setSpacing(14)
+
+        left = QVBoxLayout()
+        left.setSpacing(4)
+        self.back_btn = QPushButton()
+        self.back_btn.setStyleSheet("padding: 4px 12px; font-size: 12px; background: rgba(15,20,30,0.75);")
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        left.addWidget(self.back_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.title_lbl = QLabel()
+        self.title_lbl.setStyleSheet("font-size: 24px; font-weight: 800; color: #F8FAFC;")
+        self.meta_lbl = QLabel("")
+        self.meta_lbl.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        left.addWidget(self.title_lbl)
+        left.addWidget(self.meta_lbl)
+        blay.addLayout(left, 1)
+
+        actions = QVBoxLayout()
+        actions.setSpacing(8)
+        row_top = QHBoxLayout()
+        self.attach_btn = QPushButton()
+        self.attach_btn.clicked.connect(self._on_attach_toggle)
+        self.prio_combo = QComboBox()
+        for pk, _tk in _PRIO_OPTIONS:
+            self.prio_combo.addItem("", pk)
+        self.prio_combo.currentIndexChanged.connect(self._on_priority_change)
+        self.play_btn = QPushButton()
+        self.play_btn.setObjectName("PrimaryBtn")
+        self.play_btn.setFixedHeight(36)
+        self.play_btn.clicked.connect(self._on_play)
+        row_top.addWidget(self.attach_btn)
+        row_top.addWidget(self.prio_combo)
+        row_top.addWidget(self.play_btn)
+        actions.addLayout(row_top)
+
+        self.attach_status = QLabel()
+        self.attach_status.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.attach_status.setStyleSheet("color: #A19BB8; font-size: 12px; font-weight: 600;")
+        actions.addWidget(self.attach_status)
+        blay.addLayout(actions)
+        root.addWidget(self.banner)
+
+        # Tabs
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_trainers_tab(), "")
+        self.scanner_panel = ScannerPanel(self.engine)
+        self.scanner_panel.trainer_added.connect(self._refresh_trainers)
+        self.scanner_panel.status_toast.connect(self.status_toast.emit)
+        self.tabs.addTab(self.scanner_panel, "")
+        self.tabs.addTab(self._build_saves_tab(), "")
+        self.tabs.addTab(self._build_mods_tab(), "")
+        self.tabs.addTab(self._build_maps_guides_tab(), "")
+        root.addWidget(self.tabs, 1)
+
+        self._live_timer = QTimer(self)
+        self._live_timer.setInterval(1000)
+        self._live_timer.timeout.connect(self._refresh_live_values)
+        self._live_timer.start()
+
+        self.engine.attached_changed.connect(self._on_attached_changed)
+        self.engine.mods_changed.connect(lambda gid: self._refresh_trainers() if self.game and gid == self.game.id else None)
+        self.engine.mod_updated.connect(lambda _mid: self._refresh_live_values())
+        self.retranslate_ui()
+
+    # ---------------- BUILD TABS ----------------
+    def _build_trainers_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(10)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(140)
+        self.apply_prof_btn = QPushButton()
+        self.apply_prof_btn.clicked.connect(self._apply_profile)
+        self.save_prof_btn = QPushButton()
+        self.save_prof_btn.clicked.connect(self._save_profile)
+        self.auto_prof_btn = QPushButton()
+        self.auto_prof_btn.clicked.connect(self._set_auto_profile)
+
+        self.imp_ct_btn = QPushButton()
+        self.imp_ct_btn.clicked.connect(self._import_ct)
+        self.imp_json_btn = QPushButton()
+        self.imp_json_btn.clicked.connect(self._import_json)
+        self.exp_json_btn = QPushButton()
+        self.exp_json_btn.clicked.connect(self._export_json)
+        self.add_mod_btn = QPushButton()
+        self.add_mod_btn.setObjectName("PrimaryBtn")
+        self.add_mod_btn.clicked.connect(self._new_mod)
+
+        bar.addWidget(self.profile_combo)
+        bar.addWidget(self.apply_prof_btn)
+        bar.addWidget(self.save_prof_btn)
+        bar.addWidget(self.auto_prof_btn)
+        bar.addStretch(1)
+        bar.addWidget(self.imp_ct_btn)
+        bar.addWidget(self.imp_json_btn)
+        bar.addWidget(self.exp_json_btn)
+        bar.addWidget(self.add_mod_btn)
+        lay.addLayout(bar)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.mods_host = QWidget()
+        self.mods_host.setStyleSheet("background: transparent;")
+        self.mods_layout = QVBoxLayout(self.mods_host)
+        self.mods_layout.setContentsMargins(0, 4, 6, 10)
+        self.mods_layout.setSpacing(8)
+        self.mods_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        scroll.setWidget(self.mods_host)
+        lay.addWidget(scroll, 1)
+        return w
+
+    def _build_saves_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(10)
+
+        dir_row = QHBoxLayout()
+        self.save_folder_lbl = QLabel()
+        dir_row.addWidget(self.save_folder_lbl)
+        self.save_dir_edit = QLineEdit()
+        self.save_browse_btn = QPushButton()
+        self.save_browse_btn.clicked.connect(self._pick_save_dir)
+        self.save_auto_btn = QPushButton()
+        self.save_auto_btn.clicked.connect(self._auto_detect_save)
+        self.save_open_btn = QPushButton()
+        self.save_open_btn.clicked.connect(self._open_save_dir)
+        dir_row.addWidget(self.save_dir_edit, 1)
+        dir_row.addWidget(self.save_browse_btn)
+        dir_row.addWidget(self.save_auto_btn)
+        dir_row.addWidget(self.save_open_btn)
+        lay.addLayout(dir_row)
+
+        act_row = QHBoxLayout()
+        self.snap_btn = QPushButton()
+        self.snap_btn.setObjectName("PrimaryBtn")
+        self.snap_btn.clicked.connect(self._create_snapshot)
+        self.rest_btn = QPushButton()
+        self.rest_btn.clicked.connect(self._restore_snapshot)
+        self.del_snap_btn = QPushButton()
+        self.del_snap_btn.setObjectName("DangerBtn")
+        self.del_snap_btn.clicked.connect(self._delete_snapshot)
+        act_row.addWidget(self.snap_btn)
+        act_row.addWidget(self.rest_btn)
+        act_row.addWidget(self.del_snap_btn)
+        act_row.addStretch(1)
+        lay.addLayout(act_row)
+
+        self.saves_table = QTableWidget(0, 4)
+        self.saves_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.saves_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.saves_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.saves_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.saves_table, 1)
+        return w
+
+    def _build_mods_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(10)
+
+        act = QHBoxLayout()
+        self.add_zip_btn = QPushButton()
+        self.add_zip_btn.setObjectName("PrimaryBtn")
+        self.add_zip_btn.clicked.connect(self._add_local_mod_zip)
+        self.add_dir_btn = QPushButton()
+        self.add_dir_btn.clicked.connect(self._add_local_mod_dir)
+        act.addWidget(self.add_zip_btn)
+        act.addWidget(self.add_dir_btn)
+        act.addStretch(1)
+        lay.addLayout(act)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.local_mods_host = QWidget()
+        self.local_mods_host.setStyleSheet("background: transparent;")
+        self.local_mods_layout = QVBoxLayout(self.local_mods_host)
+        self.local_mods_layout.setContentsMargins(0, 4, 6, 8)
+        self.local_mods_layout.setSpacing(8)
+        self.local_mods_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        scroll.setWidget(self.local_mods_host)
+        lay.addWidget(scroll, 1)
+        return w
+
+    def _build_maps_guides_tab(self) -> QWidget:
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        map_pane = QWidget()
+        ml = QVBoxLayout(map_pane)
+        ml.setContentsMargins(0, 8, 8, 0)
+        ml.setSpacing(8)
+
+        mbar = QHBoxLayout()
+        self.map_combo = QComboBox()
+        self.map_combo.currentIndexChanged.connect(self._on_map_selected)
+        self.imp_map_btn = QPushButton()
+        self.imp_map_btn.clicked.connect(self._import_map)
+        self.place_pin_btn = QPushButton()
+        self.place_pin_btn.setCheckable(True)
+        self.place_pin_btn.toggled.connect(self._on_place_pin_toggled)
+        self.pin_filter = QComboBox()
+        self.pin_filter.addItem("", "All")
+        for ck, _tk in _MAP_CAT_KEYS:
+            self.pin_filter.addItem("", ck)
+        self.pin_filter.currentIndexChanged.connect(self._refresh_map_pins)
+        self.pin_stats = QLabel()
+        self.pin_stats.setObjectName("Muted")
+        self.zoom_in_btn = QPushButton()
+        self.zoom_in_btn.setIcon(make_icon("zoom_in", TOKENS["text_secondary"], 14))
+        self.zoom_in_btn.setFixedSize(30, 30)
+        self.zoom_out_btn = QPushButton()
+        self.zoom_out_btn.setIcon(make_icon("zoom_out", TOKENS["text_secondary"], 14))
+        self.zoom_out_btn.setFixedSize(30, 30)
+        self.zoom_fit_btn = QPushButton()
+        self.zoom_fit_btn.setIcon(make_icon("fit", TOKENS["text_secondary"], 14))
+        self.zoom_fit_btn.setFixedSize(30, 30)
+        mbar.addWidget(self.map_combo, 1)
+        mbar.addWidget(self.imp_map_btn)
+        mbar.addWidget(self.place_pin_btn)
+        mbar.addWidget(self.pin_filter)
+        mbar.addWidget(self.zoom_out_btn)
+        mbar.addWidget(self.zoom_in_btn)
+        mbar.addWidget(self.zoom_fit_btn)
+        mbar.addWidget(self.pin_stats)
+        ml.addLayout(mbar)
+
+        self.map_canvas = MapCanvas()
+        self.map_canvas.pin_place_requested.connect(self._on_pin_place)
+        self.map_canvas.pin_clicked.connect(self._on_pin_clicked)
+        self.zoom_in_btn.clicked.connect(self.map_canvas.zoom_in)
+        self.zoom_out_btn.clicked.connect(self.map_canvas.zoom_out)
+        self.zoom_fit_btn.clicked.connect(self.map_canvas.fit_view)
+        ml.addWidget(self.map_canvas, 1)
+        splitter.addWidget(map_pane)
+
+        guide_pane = QWidget()
+        gl = QVBoxLayout(guide_pane)
+        gl.setContentsMargins(8, 8, 0, 0)
+        gl.setSpacing(8)
+
+        gbar = QHBoxLayout()
+        self.guides_title_lbl = QLabel()
+        self.guides_title_lbl.setObjectName("SectionTitle")
+        self.new_guide_btn = QPushButton()
+        self.new_guide_btn.clicked.connect(self._new_guide)
+        self.save_guide_btn = QPushButton()
+        self.save_guide_btn.setObjectName("PrimaryBtn")
+        self.save_guide_btn.clicked.connect(self._save_guide)
+        self.del_guide_btn = QPushButton()
+        self.del_guide_btn.setObjectName("DangerBtn")
+        self.del_guide_btn.clicked.connect(self._delete_guide)
+        gbar.addWidget(self.guides_title_lbl)
+        gbar.addStretch(1)
+        gbar.addWidget(self.new_guide_btn)
+        gbar.addWidget(self.save_guide_btn)
+        gbar.addWidget(self.del_guide_btn)
+        gl.addLayout(gbar)
+
+        self.guides_list = QListWidget()
+        self.guides_list.setMaximumHeight(110)
+        self.guides_list.currentItemChanged.connect(self._on_guide_selected)
+        gl.addWidget(self.guides_list)
+
+        self.guide_title = QLineEdit()
+        gl.addWidget(self.guide_title)
+
+        editor_split = QSplitter(Qt.Orientation.Vertical)
+        self.guide_editor = QPlainTextEdit()
+        self.guide_preview = QTextBrowser()
+        self.guide_editor.textChanged.connect(lambda: self.guide_preview.setMarkdown(self.guide_editor.toPlainText()))
+        editor_split.addWidget(self.guide_editor)
+        editor_split.addWidget(self.guide_preview)
+        gl.addWidget(editor_split, 1)
+
+        splitter.addWidget(guide_pane)
+        splitter.setSizes([640, 380])
+        return splitter
+
+    # ---------------- RETRANSLATE ----------------
+    def retranslate_ui(self) -> None:
+        self.back_btn.setText(tr("game_detail.back_library"))
+        self.play_btn.setText(tr("game_detail.launch_btn"))
+        self.prio_combo.setToolTip(tr("game_detail.priority_tooltip"))
+        for idx, (_pk, tk) in enumerate(_PRIO_OPTIONS):
+            self.prio_combo.setItemText(idx, tr(tk))
+
+        self.tabs.setTabText(0, tr("game_detail.tab_trainers"))
+        self.tabs.setTabText(1, tr("game_detail.tab_scanner"))
+        self.tabs.setTabText(2, tr("game_detail.tab_saves"))
+        self.tabs.setTabText(3, tr("game_detail.tab_mods"))
+        self.tabs.setTabText(4, tr("game_detail.tab_maps_guides"))
+
+        self.apply_prof_btn.setText(tr("trainer.apply_profile"))
+        self.save_prof_btn.setText(tr("trainer.save_profile"))
+        self.auto_prof_btn.setText(tr("trainer.set_auto_apply"))
+        self.imp_ct_btn.setText(tr("trainer.import_ct"))
+        self.imp_json_btn.setText(tr("trainer.import_json"))
+        self.exp_json_btn.setText(tr("trainer.export_json"))
+        self.add_mod_btn.setText(tr("trainer.new_mod"))
+
+        self.save_folder_lbl.setText(tr("saves.folder_label"))
+        self.save_dir_edit.setPlaceholderText(tr("saves.folder_placeholder"))
+        self.save_browse_btn.setText(tr("common.browse"))
+        self.save_auto_btn.setText(tr("saves.auto_detect"))
+        self.save_open_btn.setText(tr("saves.open_folder"))
+        self.snap_btn.setText(tr("saves.create_snapshot"))
+        self.rest_btn.setText(tr("saves.restore_selected"))
+        self.del_snap_btn.setText(tr("saves.delete_selected"))
+        self.saves_table.setHorizontalHeaderLabels([
+            tr("saves.col_name"),
+            tr("saves.col_created"),
+            tr("saves.col_size"),
+            tr("saves.col_notes"),
+        ])
+
+        self.add_zip_btn.setText(tr("local_mods.add_zip"))
+        self.add_dir_btn.setText(tr("local_mods.add_folder"))
+
+        self.imp_map_btn.setText(tr("maps.import_map"))
+        self.place_pin_btn.setText(tr("maps.place_pin_on") if self.place_pin_btn.isChecked() else tr("maps.place_pin_off"))
+        self.zoom_in_btn.setToolTip(tr("maps.zoom_in"))
+        self.zoom_out_btn.setToolTip(tr("maps.zoom_out"))
+        self.zoom_fit_btn.setToolTip(tr("maps.zoom_fit"))
+        self.pin_filter.setItemText(0, tr("maps.filter_all"))
+        for idx, (_ck, tk) in enumerate(_MAP_CAT_KEYS, start=1):
+            self.pin_filter.setItemText(idx, tr(tk))
+
+        self.guides_title_lbl.setText(tr("guides.section_title"))
+        self.new_guide_btn.setText(tr("guides.new_btn"))
+        self.save_guide_btn.setText(tr("common.save"))
+        self.del_guide_btn.setText(tr("common.delete"))
+        self.guide_title.setPlaceholderText(tr("guides.title_placeholder"))
+        self.guide_editor.setPlaceholderText(tr("guides.editor_placeholder"))
+
+        if self.game:
+            self.meta_lbl.setText(
+                tr(
+                    "game_detail.meta_line",
+                    platform=self.game.platform,
+                    playtime=fmt_playtime(self.game.playtime_seconds),
+                    path=self.game.install_dir or tr("game_detail.custom_entry"),
+                )
+            )
+        else:
+            self.title_lbl.setText(tr("game_detail.select_game"))
+            self.meta_lbl.setText("")
+
+        self.scanner_panel.retranslate_ui()
+        self._on_attached_changed(self.engine.attached_pid, self.engine.attached_exe)
+        self._refresh_trainers()
+        self._refresh_saves()
+        self._refresh_local_mods()
+        self._refresh_map_pins()
+
+    # ---------------- LOAD GAME ----------------
+    def load_game(self, game_id: str) -> None:
+        g = self.db.get_game(game_id)
+        if not g:
+            return
+        self.game = g
+        self.banner.set_hero(g.hero_path or g.cover_path)
+        self.title_lbl.setText(g.title)
+        self.meta_lbl.setText(
+            tr(
+                "game_detail.meta_line",
+                platform=g.platform,
+                playtime=fmt_playtime(g.playtime_seconds),
+                path=g.install_dir or tr("game_detail.custom_entry"),
+            )
+        )
+        self.save_dir_edit.setText(g.save_dir)
+        self.engine.load_game(g.id)
+        self.scanner_panel.set_game_id(g.id)
+        self._refresh_trainers()
+        self._refresh_saves()
+        self._refresh_local_mods()
+        self._refresh_maps()
+        self._refresh_guides()
+        self._on_attached_changed(self.engine.attached_pid, self.engine.attached_exe)
+
+    # ---------------- ATTACH / LAUNCH ----------------
+    def _on_play(self) -> None:
+        if self.game:
+            self.launch_requested.emit(self.game.id)
+
+    def _on_attach_toggle(self) -> None:
+        if self.engine.is_attached:
+            self.engine.detach()
+            self.status_toast.emit("info", tr("services.detached_info"))
+            return
+        if self.game:
+            auto = find_process_for_game(self.game)
+            if auto:
+                ok, msg = self.engine.attach(auto.pid, auto.name)
+                self.status_toast.emit("success" if ok else "error", msg)
+                return
+        dlg = _ProcessPickerDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected:
+            pid, name = dlg.selected
+            ok, msg = self.engine.attach(pid, name)
+            self.status_toast.emit("success" if ok else "error", msg)
+
+    def _on_attached_changed(self, pid: int, exe: str) -> None:
+        if pid > 0:
+            self.attach_btn.setText(tr("game_detail.detach_btn"))
+            self.attach_status.setText(tr("game_detail.status_attached", exe=exe, pid=pid))
+            self.attach_status.setStyleSheet("color: #10B981; font-size: 12px; font-weight: 700;")
+        else:
+            self.attach_btn.setText(tr("game_detail.attach_btn"))
+            self.attach_status.setText(tr("game_detail.status_detached"))
+            self.attach_status.setStyleSheet("color: #A19BB8; font-size: 12px; font-weight: 600;")
+
+    def _on_priority_change(self, _idx: int) -> None:
+        if self.engine.is_attached:
+            lvl = str(self.prio_combo.currentData() or "normal")
+            ok, msg = set_process_priority(self.engine.attached_pid, lvl)
+            self.status_toast.emit("success" if ok else "error", msg)
+
+    # ---------------- TRAINERS LOGIC ----------------
+    def _refresh_profiles(self) -> None:
+        self.profile_combo.clear()
+        if not self.game:
+            return
+        for p in self.db.list_profiles(self.game.id):
+            suffix = " ★" if self.game.auto_apply_profile_id == p.id else ""
+            self.profile_combo.addItem(p.name + suffix, p.id)
+
+    def _refresh_trainers(self) -> None:
+        self._refresh_profiles()
+        self._live_labels.clear()
+        while self.mods_layout.count():
+            it = self.mods_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not self.game:
+            return
+
+        mods = self.db.list_trainer_mods(self.game.id)
+        if not mods:
+            empty = EmptyState("trainer", tr("game_detail.tab_trainers"), tr("trainer.empty_state"), tr("trainer.new_mod"))
+            empty.action_clicked.connect(self._new_mod)
+            self.mods_layout.addWidget(empty)
+            return
+
+        for m in mods:
+            self.mods_layout.addWidget(self._create_mod_card(m))
+        self.hotkeys_refresh_requested.emit()
+        self._refresh_live_values()
+
+    def _create_mod_card(self, m: TrainerMod) -> QFrame:
+        card = QFrame()
+        card.setObjectName("CardActive" if m.enabled else "Card")
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        name_lbl = QLabel(m.name)
+        name_lbl.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {TOKENS['text_primary']};")
+        title_row.addWidget(name_lbl)
+        if m.mod_type in ("toggle_freeze", "precision_slider"):
+            st_badge = StatusBadge(
+                tr("trainer.badge_active") if m.enabled else tr("trainer.badge_inactive"),
+                "success" if m.enabled else "neutral",
+            )
+            title_row.addWidget(st_badge)
+        title_row.addStretch(1)
+        meta_lbl = QLabel(f"{m.category}  ·  {m.value_type}  ·  {m.address_expr}")
+        meta_lbl.setObjectName("Mono")
+        meta_lbl.setStyleSheet(f"color: {TOKENS['text_muted']}; font-size: 11px;")
+        info.addLayout(title_row)
+        info.addWidget(meta_lbl)
+        top.addLayout(info, 1)
+
+        live_lbl = QLabel(tr("trainer.live_idle"))
+        live_lbl.setObjectName("Mono")
+        live_lbl.setStyleSheet(f"color: {TOKENS['neon_highlight']}; padding: 0 8px; font-weight: 600;")
+        self._live_labels[m.id] = live_lbl
+        top.addWidget(live_lbl)
+
+        hk_lbl = QLabel(m.hotkey or tr("trainer.no_hotkey"))
+        hk_lbl.setStyleSheet(
+            f"background: {TOKENS['bg_secondary']}; border: 1px solid {TOKENS['border_strong']}; "
+            f"border-radius: 6px; padding: 3px 9px; font-size: 11px; color: {TOKENS['text_secondary']};"
+        )
+        top.addWidget(hk_lbl)
+
+        if m.mod_type in ("set_value", "increment"):
+            btn = QPushButton(f"+{m.step:g}" if m.mod_type == "increment" else tr("trainer.set_btn", value=m.target_value))
+            btn.setObjectName("Accent2Btn")
+            btn.clicked.connect(lambda _=False, mid=m.id: self._toggle_mod(mid))
+            top.addWidget(btn)
+        else:
+            sw = ToggleSwitch()
+            sw.setCheckedSilent(m.enabled)
+            sw.setToolTip(tr("trainer.deactivate") if m.enabled else tr("trainer.activate"))
+            sw.toggled.connect(lambda checked, mid=m.id: self._toggle_mod(mid, checked))
+            top.addWidget(sw)
+
+        edit_btn = QPushButton(tr("common.edit"))
+        edit_btn.setFixedHeight(28)
+        edit_btn.clicked.connect(lambda _=False, mod=m: self._edit_mod(mod))
+        del_btn = QPushButton("×")
+        del_btn.setFixedSize(28, 28)
+        del_btn.setObjectName("DangerBtn")
+        del_btn.setToolTip(tr("common.delete"))
+        del_btn.clicked.connect(lambda _=False, mid=m.id: self._delete_mod(mid))
+        top.addWidget(edit_btn)
+        top.addWidget(del_btn)
+        outer.addLayout(top)
+
+        if m.mod_type == "precision_slider":
+            srow = QHBoxLayout()
+            scale = 100 if m.value_type in ("float", "double") else 1
+            sl = QSlider(Qt.Orientation.Horizontal)
+            sl.setRange(int(m.min_value * scale), int(m.max_value * scale))
+            try:
+                cur_num = float(m.target_value)
+            except ValueError:
+                cur_num = m.min_value
+            sl.setValue(int(cur_num * scale))
+
+            spin = QDoubleSpinBox()
+            spin.setRange(m.min_value, m.max_value)
+            spin.setSingleStep(m.step)
+            spin.setDecimals(2 if m.value_type in ("float", "double") else 0)
+            spin.setValue(cur_num)
+            spin.setFixedWidth(100)
+
+            sl.valueChanged.connect(lambda v, sp=spin, sc=scale: (sp.blockSignals(True), sp.setValue(v / sc), sp.blockSignals(False)))
+            sl.sliderReleased.connect(lambda mid=m.id, s=sl, sc=scale: self._set_slider(mid, s.value() / sc))
+            spin.editingFinished.connect(
+                lambda mid=m.id, sp=spin, s=sl, sc=scale: (
+                    s.blockSignals(True),
+                    s.setValue(int(sp.value() * sc)),
+                    s.blockSignals(False),
+                    self._set_slider(mid, sp.value()),
+                )
+            )
+            srow.addWidget(QLabel(f"{m.min_value:g}"))
+            srow.addWidget(sl, 1)
+            srow.addWidget(QLabel(f"{m.max_value:g}"))
+            srow.addWidget(spin)
+            outer.addLayout(srow)
+
+        return card
+
+    def _toggle_mod(self, mod_id: str, force: Optional[bool] = None) -> None:
+        ok, msg = self.engine.toggle_mod(mod_id, force)
+        self.status_toast.emit("success" if ok else "warn", msg)
+
+    def _set_slider(self, mod_id: str, val: float) -> None:
+        ok, msg = self.engine.set_precision_value(mod_id, val)
+        self.status_toast.emit("success" if ok else "info", msg)
+
+    def _refresh_live_values(self) -> None:
+        if not self.game or not self.engine.is_attached or self.tabs.currentIndex() != 0:
+            return
+        for mod in self.engine.get_active_mods():
+            lbl = self._live_labels.get(mod.id)
+            if lbl:
+                v = self.engine.read_mod_live_value(mod)
+                lbl.setText(tr("trainer.live_prefix", value=v) if v is not None else tr("trainer.live_unknown"))
+
+    def _new_mod(self) -> None:
+        if not self.game:
+            return
+        dlg = _ModEditorDialog(self.game.id, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            mod = dlg.build_mod()
+            if mod:
+                self.db.upsert_trainer_mod(mod)
+                self.engine.reload_active_game()
+                self._refresh_trainers()
+
+    def _edit_mod(self, mod: TrainerMod) -> None:
+        if not self.game:
+            return
+        dlg = _ModEditorDialog(self.game.id, existing=mod, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            updated = dlg.build_mod()
+            if updated:
+                self.db.upsert_trainer_mod(updated)
+                self.engine.reload_active_game()
+                self._refresh_trainers()
+
+    def _delete_mod(self, mod_id: str) -> None:
+        self.db.delete_trainer_mod(mod_id)
+        self.engine.reload_active_game()
+        self._refresh_trainers()
+
+    def _save_profile(self) -> None:
+        if not self.game:
+            return
+        name, ok = QInputDialog.getText(self, tr("trainer.save_profile_title"), tr("trainer.save_profile_prompt"))
+        if ok and name.strip():
+            self.engine.save_current_as_profile(self.game.id, name.strip())
+            self._refresh_profiles()
+            self.status_toast.emit("success", tr("trainer.profile_saved", name=name.strip()))
+
+    def _apply_profile(self) -> None:
+        pid = self.profile_combo.currentData()
+        if pid:
+            ok, msg = self.engine.apply_profile(pid)
+            self.status_toast.emit("success" if ok else "error", msg)
+
+    def _set_auto_profile(self) -> None:
+        pid = self.profile_combo.currentData()
+        if not self.game or not pid:
+            return
+        self.game.auto_apply_profile_id = pid
+        self.db.upsert_game(self.game)
+        self._refresh_profiles()
+        self.status_toast.emit("success", tr("trainer.auto_profile_updated"))
+
+    def _import_ct(self) -> None:
+        if not self.game:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("trainer.import_ct_title"), "", tr("trainer.import_ct_filter")
+        )
+        if path:
+            try:
+                cnt = self.engine.import_cheat_table(self.game.id, Path(path))
+                self._refresh_trainers()
+                self.status_toast.emit("success", tr("trainer.import_ct_success", count=cnt, file=Path(path).name))
+            except Exception as exc:
+                self.status_toast.emit("error", tr("trainer.import_ct_error", error=exc))
+
+    def _import_json(self) -> None:
+        if not self.game:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("trainer.import_json_title"), "", tr("trainer.import_json_filter")
+        )
+        if path:
+            try:
+                cnt = self.engine.import_trainer_json(self.game.id, Path(path))
+                self._refresh_trainers()
+                self.status_toast.emit("success", tr("trainer.import_json_success", count=cnt))
+            except Exception as exc:
+                self.status_toast.emit("error", tr("trainer.import_json_error", error=exc))
+
+    def _export_json(self) -> None:
+        if not self.game:
+            return
+        default_name = f"{self.game.title}.vortex-trainer.json".replace(" ", "_")
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("trainer.export_json_title"), default_name, tr("trainer.import_json_filter")
+        )
+        if path:
+            cnt = self.engine.export_trainer_json(self.game.id, Path(path))
+            self.status_toast.emit("success", tr("trainer.export_json_success", count=cnt, file=Path(path).name))
+
+    # ---------------- SAVES LOGIC ----------------
+    def _pick_save_dir(self) -> None:
+        if not self.game:
+            return
+        d = QFileDialog.getExistingDirectory(self, tr("saves.pick_dir_title"), self.game.save_dir or str(Path.home()))
+        if d:
+            self.game.save_dir = d
+            self.save_dir_edit.setText(d)
+            self.db.upsert_game(self.game)
+
+    def _auto_detect_save(self) -> None:
+        if not self.game:
+            return
+        found = detect_save_directory(self.game)
+        if found:
+            self.game.save_dir = found
+            self.save_dir_edit.setText(found)
+            self.db.upsert_game(self.game)
+            self.status_toast.emit("success", tr("saves.detected_toast", path=found))
+        else:
+            self.status_toast.emit("warn", tr("saves.not_detected_toast"))
+
+    def _open_save_dir(self) -> None:
+        d = self.save_dir_edit.text().strip()
+        if d and Path(d).exists():
+            os.startfile(d)
+
+    def _refresh_saves(self) -> None:
+        self.saves_table.setRowCount(0)
+        if not self.game:
+            return
+        snaps = self.db.list_save_snapshots(self.game.id)
+        self.saves_table.setRowCount(len(snaps))
+        for r, s in enumerate(snaps):
+            it = QTableWidgetItem(s.name)
+            it.setData(Qt.ItemDataRole.UserRole, s.id)
+            self.saves_table.setItem(r, 0, it)
+            self.saves_table.setItem(r, 1, QTableWidgetItem(fmt_datetime(s.created_at)))
+            self.saves_table.setItem(r, 2, QTableWidgetItem(fmt_bytes(s.size_bytes)))
+            self.saves_table.setItem(r, 3, QTableWidgetItem(s.notes))
+
+    def _create_snapshot(self) -> None:
+        if not self.game:
+            return
+        self.game.save_dir = self.save_dir_edit.text().strip()
+        self.db.upsert_game(self.game)
+        name, ok = QInputDialog.getText(
+            self, tr("saves.create_title"), tr("saves.create_prompt"), text=tr("saves.default_name")
+        )
+        if not ok or not name.strip():
+            return
+        snap, msg = self.save_mgr.create_snapshot(self.game, name.strip())
+        self._refresh_saves()
+        self.status_toast.emit("success" if snap else "error", msg)
+
+    def _restore_snapshot(self) -> None:
+        row = self.saves_table.currentRow()
+        if row < 0:
+            return
+        name_item = self.saves_table.item(row, 0)
+        sid = name_item.data(Qt.ItemDataRole.UserRole)
+        reply = QMessageBox.question(
+            self,
+            tr("saves.confirm_restore_title"),
+            tr("saves.confirm_restore_body", name=name_item.text()),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg = self.save_mgr.restore_snapshot(sid)
+        self._refresh_saves()
+        self.status_toast.emit("success" if ok else "error", msg)
+
+    def _delete_snapshot(self) -> None:
+        row = self.saves_table.currentRow()
+        if row < 0:
+            return
+        sid = self.saves_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        ok, msg = self.save_mgr.delete_snapshot(sid)
+        self._refresh_saves()
+        self.status_toast.emit("info" if ok else "error", msg)
+
+    # ---------------- LOCAL MODS LOGIC ----------------
+    def _refresh_local_mods(self) -> None:
+        while self.local_mods_layout.count():
+            it = self.local_mods_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not self.game:
+            return
+        mods = self.db.list_local_mods(self.game.id)
+        if not mods:
+            empty = EmptyState("mod", tr("game_detail.tab_mods"), tr("local_mods.empty_state"), tr("local_mods.add_zip"))
+            empty.action_clicked.connect(self._add_local_mod_zip)
+            self.local_mods_layout.addWidget(empty)
+            return
+
+        conflicts = self.mod_mgr.detect_conflicts(self.game.id)
+        for m in mods:
+            card = QFrame()
+            card.setObjectName("CardActive" if m.enabled else "Card")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(14, 12, 14, 12)
+            row.setSpacing(12)
+            info = QVBoxLayout()
+            info.setSpacing(4)
+            title_row = QHBoxLayout()
+            title_row.setSpacing(8)
+            nm = QLabel(m.name)
+            nm.setStyleSheet(f"font-weight: 700; color: {TOKENS['text_primary']};")
+            title_row.addWidget(nm)
+            st_badge = StatusBadge(
+                tr("local_mods.badge_active") if m.enabled else tr("local_mods.badge_inactive"),
+                "success" if m.enabled else "neutral",
+            )
+            title_row.addWidget(st_badge)
+            if m.id in conflicts:
+                cf_badge = StatusBadge(tr("local_mods.badge_conflict"), "warning")
+                cf_badge.setToolTip(tr("local_mods.conflict_tooltip", names=", ".join(conflicts[m.id])))
+                title_row.addWidget(cf_badge)
+            title_row.addStretch(1)
+            sub = QLabel(
+                tr("local_mods.meta_line", subdir=m.target_subdir or tr("local_mods.root_label"), source=m.source_path)
+            )
+            sub.setObjectName("Muted")
+            info.addLayout(title_row)
+            info.addWidget(sub)
+            row.addLayout(info, 1)
+
+            sw = ToggleSwitch()
+            sw.setCheckedSilent(m.enabled)
+            sw.toggled.connect(lambda checked, mid=m.id: self._toggle_local_mod(mid, checked))
+            row.addWidget(sw)
+
+            rm = QPushButton(tr("common.remove"))
+            rm.setObjectName("DangerBtn")
+            rm.clicked.connect(lambda _=False, mid=m.id: self._remove_local_mod(mid))
+            row.addWidget(rm)
+            self.local_mods_layout.addWidget(card)
+
+    def _add_local_mod_zip(self) -> None:
+        if not self.game:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("local_mods.pick_zip_title"), "", tr("local_mods.pick_zip_filter")
+        )
+        if not path:
+            return
+        subdir, ok = QInputDialog.getText(self, tr("local_mods.subdir_title"), tr("local_mods.subdir_prompt"))
+        if not ok:
+            return
+        entry, msg = self.mod_mgr.add_mod(self.game.id, Path(path).stem, path, subdir)
+        self._refresh_local_mods()
+        self.status_toast.emit("success" if entry else "error", msg)
+
+    def _add_local_mod_dir(self) -> None:
+        if not self.game:
+            return
+        path = QFileDialog.getExistingDirectory(self, tr("local_mods.pick_dir_title"))
+        if not path:
+            return
+        subdir, ok = QInputDialog.getText(self, tr("local_mods.subdir_title"), tr("local_mods.subdir_prompt"))
+        if not ok:
+            return
+        entry, msg = self.mod_mgr.add_mod(self.game.id, Path(path).name, path, subdir)
+        self._refresh_local_mods()
+        self.status_toast.emit("success" if entry else "error", msg)
+
+    def _toggle_local_mod(self, mod_id: str, checked: bool) -> None:
+        ok, msg = self.mod_mgr.enable_mod(mod_id) if checked else self.mod_mgr.disable_mod(mod_id)
+        self._refresh_local_mods()
+        self.status_toast.emit("success" if ok else "error", msg)
+
+    def _remove_local_mod(self, mod_id: str) -> None:
+        ok, msg = self.mod_mgr.remove_mod(mod_id)
+        self._refresh_local_mods()
+        self.status_toast.emit("info" if ok else "error", msg)
+
+    # ---------------- MAPS & GUIDES ----------------
+    def _refresh_maps(self) -> None:
+        self.map_combo.blockSignals(True)
+        self.map_combo.clear()
+        self._current_map_id = None
+        if self.game:
+            for m in self.db.list_maps(self.game.id):
+                self.map_combo.addItem(m.name, m.id)
+        self.map_combo.blockSignals(False)
+        if self.map_combo.count() > 0:
+            self._on_map_selected(0)
+        else:
+            self.map_canvas.clear_map()
+            self.pin_stats.setText(tr("maps.done_stats", done=0, total=0))
+
+    def _import_map(self) -> None:
+        if not self.game:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("maps.import_title"), "", tr("maps.import_filter")
+        )
+        if not path:
+            return
+        maps_dir = get_data_dir() / "maps" / self.game.id
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        dst = maps_dir / f"{new_id()}_{Path(path).name}"
+        shutil.copy2(path, dst)
+        asset = MapAsset(id=new_id(), game_id=self.game.id, name=Path(path).stem, image_path=str(dst), created_at=now_iso())
+        self.db.insert_map(asset)
+        self._refresh_maps()
+        self.status_toast.emit("success", tr("maps.imported_toast", name=asset.name))
+
+    def _on_map_selected(self, idx: int) -> None:
+        if not self.game or idx < 0:
+            return
+        mid = self.map_combo.itemData(idx)
+        self._current_map_id = mid
+        for m in self.db.list_maps(self.game.id):
+            if m.id == mid:
+                self.map_canvas.load_image(m.image_path)
+                break
+        self._refresh_map_pins()
+
+    def _on_place_pin_toggled(self, checked: bool) -> None:
+        self.place_pin_btn.setText(tr("maps.place_pin_on") if checked else tr("maps.place_pin_off"))
+        self.map_canvas.set_place_mode(checked)
+
+    def _refresh_map_pins(self, _idx: int = 0) -> None:
+        if not self._current_map_id:
+            self.pin_stats.setText(tr("maps.done_stats", done=0, total=0))
+            return
+        pins = self.db.list_map_pins(self._current_map_id)
+        done = sum(1 for p in pins if p.completed)
+        self.pin_stats.setText(tr("maps.done_stats", done=done, total=len(pins)))
+        cat_filter = str(self.pin_filter.currentData() or "All")
+        self.map_canvas.set_pins(pins, cat_filter)
+
+    def _on_pin_place(self, x_norm: float, y_norm: float) -> None:
+        if not self.game or not self._current_map_id:
+            return
+        title, ok = QInputDialog.getText(self, tr("maps.new_pin_title"), tr("maps.new_pin_name"))
+        if not ok or not title.strip():
+            return
+        labels = [tr(tk) for _ck, tk in _MAP_CAT_KEYS]
+        cat_label, ok2 = QInputDialog.getItem(
+            self, tr("maps.new_pin_cat_title"), tr("maps.new_pin_cat_prompt"), labels, 0, False
+        )
+        if not ok2:
+            return
+        cat_id = _MAP_CAT_KEYS[labels.index(cat_label)][0] if cat_label in labels else "Collectible"
+        notes, _ = QInputDialog.getText(self, tr("maps.new_pin_notes_title"), tr("maps.new_pin_notes_prompt"))
+        pin = MapPin(
+            id=new_id(),
+            game_id=self.game.id,
+            map_id=self._current_map_id,
+            x_norm=x_norm,
+            y_norm=y_norm,
+            title=title.strip(),
+            category=cat_id,
+            notes=notes.strip(),
+            completed=False,
+        )
+        self.db.upsert_map_pin(pin)
+        self.place_pin_btn.setChecked(False)
+        self._refresh_map_pins()
+
+    def _on_pin_clicked(self, pin_id: str) -> None:
+        if not self._current_map_id:
+            return
+        pin = next((p for p in self.db.list_map_pins(self._current_map_id) if p.id == pin_id), None)
+        if not pin:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(pin.title)
+        cat_txt = tr(f"maps.cat_{pin.category.lower()}")
+        status_txt = tr("maps.pin_status_done") if pin.completed else tr("maps.pin_status_pending")
+        box.setText(tr("maps.pin_info", category=cat_txt, status=status_txt, notes=pin.notes))
+        toggle_btn = box.addButton(
+            tr("maps.mark_pending") if pin.completed else tr("maps.mark_completed"),
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        del_btn = box.addButton(tr("maps.delete_pin"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(tr("common.close"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == toggle_btn:
+            pin.completed = not pin.completed
+            self.db.upsert_map_pin(pin)
+            self._refresh_map_pins()
+        elif clicked == del_btn:
+            self.db.delete_map_pin(pin.id)
+            self._refresh_map_pins()
+
+    def _refresh_guides(self) -> None:
+        self.guides_list.clear()
+        self._current_guide_id = None
+        self.guide_title.clear()
+        self.guide_editor.clear()
+        if not self.game:
+            return
+        for note in self.db.list_guides(self.game.id):
+            it = QListWidgetItem(note.title)
+            it.setData(Qt.ItemDataRole.UserRole, note)
+            self.guides_list.addItem(it)
+        if self.guides_list.count() > 0:
+            self.guides_list.setCurrentRow(0)
+
+    def _on_guide_selected(self, cur: Optional[QListWidgetItem], _prev) -> None:
+        if not cur:
+            return
+        note: GuideNote = cur.data(Qt.ItemDataRole.UserRole)
+        self._current_guide_id = note.id
+        self.guide_title.setText(note.title)
+        self.guide_editor.setPlainText(note.content_md)
+
+    def _new_guide(self) -> None:
+        if not self.game:
+            return
+        note = GuideNote(
+            id=new_id(),
+            game_id=self.game.id,
+            title=tr("guides.default_title"),
+            content_md=tr("guides.default_content"),
+            updated_at=now_iso(),
+        )
+        self.db.upsert_guide(note)
+        self._refresh_guides()
+
+    def _save_guide(self) -> None:
+        if not self.game or not self._current_guide_id:
+            return
+        note = GuideNote(
+            id=self._current_guide_id,
+            game_id=self.game.id,
+            title=self.guide_title.text().strip() or tr("guides.untitled"),
+            content_md=self.guide_editor.toPlainText(),
+            updated_at=now_iso(),
+        )
+        self.db.upsert_guide(note)
+        self._refresh_guides()
+        self.status_toast.emit("success", tr("guides.saved_toast", title=note.title))
+
+    def _delete_guide(self) -> None:
+        if not self._current_guide_id:
+            return
+        self.db.delete_guide(self._current_guide_id)
+        self._refresh_guides()

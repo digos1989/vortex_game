@@ -1,0 +1,47 @@
+# Virtual environments
+.venv/
+venv/
+
+# Build & packaging artifacts
+build/
+dist/
+Vortex.spec
+*.spec
+
+# Python cache & tests
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+
+# Local runtime data & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+portable.flag
+
+# Installers, third-party binaries & backups (never commit!)
+*.exe
+*.msi
+*.zip
+*.7z
+*.rar
+*.bak
+_backup_*
+
+# Secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+credentials.*
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
