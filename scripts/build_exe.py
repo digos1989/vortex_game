@@ -10,6 +10,7 @@ SRC = ROOT / "src"
 ENTRY = SRC / "vortex" / "main.py"
 ICON = ROOT / "assets" / "vortex.ico"
 LOCALES = SRC / "vortex" / "localization" / "locales"
+DATA_DIR = SRC / "vortex" / "data"
 
 
 def main() -> int:
@@ -33,6 +34,8 @@ def main() -> int:
         f"{ROOT / 'tests' / 'test_target_dummy.py'};diagnostics",
         "--add-data",
         f"{LOCALES};localization/locales",
+        "--add-data",
+        f"{DATA_DIR};data",
         "--exclude-module",
         "tkinter",
         "--exclude-module",

@@ -1,4 +1,4 @@
-"""Local mod manager with staging vault, vanilla backup, and clean rollback."""
+"""Local mod manager with hardened staging vault, atomic deploy, vanilla backup, and clean rollback."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,50 @@ from ..core.models import LocalModEntry
 from ..localization import tr
 
 logger = get_logger("services.mod_manager")
+
+MAX_MOD_ZIP_ENTRIES = 5000
+MAX_MOD_ZIP_UNCOMPRESSED = 500 * 1024 * 1024
+MAX_MOD_ZIP_RATIO = 100.0
+
+
+def _resolve_target_root(game_install_dir: str, target_subdir: str) -> Path:
+    sub = (target_subdir or "").strip()
+    if sub.startswith("@abs:"):
+        return Path(sub[5:]).resolve()
+    root = Path(game_install_dir)
+    if sub:
+        root = root / sub.strip("/\\")
+    return root
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    infos = zf.infolist()
+    if len(infos) > MAX_MOD_ZIP_ENTRIES:
+        raise ValueError(f"ZIP exceeds max entry count ({MAX_MOD_ZIP_ENTRIES}).")
+    total_uncomp = sum(i.file_size for i in infos)
+    total_comp = max(1, sum(i.compress_size for i in infos))
+    if total_uncomp > MAX_MOD_ZIP_UNCOMPRESSED:
+        raise ValueError("ZIP exceeds max uncompressed size limit (500 MB).")
+    if (total_uncomp / total_comp) > MAX_MOD_ZIP_RATIO:
+        raise ValueError(f"ZIP expansion ratio exceeds safety limit ({MAX_MOD_ZIP_RATIO}x).")
+
+    dest_resolved = dest.resolve()
+    for member in infos:
+        raw_name = member.filename
+        norm = raw_name.replace("\\", "/")
+        if norm.startswith("/") or ":" in raw_name or ".." in Path(norm).parts:
+            raise ValueError(f"Unsafe ZIP path blocked: {raw_name}")
+        mode = (member.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise ValueError(f"Symlink blocked inside ZIP: {raw_name}")
+        target = (dest_resolved / norm).resolve()
+        target.relative_to(dest_resolved)
+        if member.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src_f, target.open("wb") as out_f:
+                shutil.copyfileobj(src_f, out_f)
 
 
 class ModManager:
@@ -46,21 +90,25 @@ class ModManager:
         try:
             if src.is_file() and src.suffix.lower() == ".zip":
                 with zipfile.ZipFile(src, "r") as zf:
-                    zf.extractall(stage)
+                    _safe_extract_zip(zf, stage)
             elif src.is_dir():
-                shutil.copytree(src, stage, dirs_exist_ok=True)
+                shutil.copytree(src, stage, dirs_exist_ok=True, symlinks=False)
             else:
                 shutil.copy2(src, stage / src.name)
         except Exception as exc:
             shutil.rmtree(self._mod_dir(game_id, mod_id), ignore_errors=True)
             return None, tr("services.mod_stage_failed", error=exc)
 
+        clean_sub = target_subdir.strip()
+        if not clean_sub.startswith("@abs:"):
+            clean_sub = clean_sub.strip("/\\")
+
         entry = LocalModEntry(
             id=mod_id,
             game_id=game_id,
             name=name.strip() or src.stem,
             source_path=str(src),
-            target_subdir=target_subdir.strip().strip("/\\"),
+            target_subdir=clean_sub,
             enabled=False,
             deployed_files_json="{}",
             created_at=now_iso(),
@@ -76,12 +124,10 @@ class ModManager:
         if entry.enabled:
             return True, tr("services.mod_already_enabled", name=entry.name)
         game = self.db.get_game(entry.game_id)
-        if not game or not game.install_dir:
+        if not game or (not game.install_dir and not entry.target_subdir.startswith("@abs:")):
             return False, tr("services.game_dir_missing")
 
-        target_root = Path(game.install_dir)
-        if entry.target_subdir:
-            target_root = target_root / entry.target_subdir
+        target_root = _resolve_target_root(game.install_dir, entry.target_subdir)
         target_root.mkdir(parents=True, exist_ok=True)
 
         stage = self._stage_dir(entry.game_id, entry.id)
@@ -106,7 +152,19 @@ class ModManager:
                     shutil.copy2(src_file, dst_file)
                     deployed[str(rel)] = had_backup
         except Exception as exc:
-            logger.exception("Failed deploying mod %s", entry.name)
+            # Transactional atomic rollback: undo every file already written in this attempt
+            logger.exception("Deploy failed for '%s'; rolling back %d file(s)", entry.name, len(deployed))
+            for rel_str, had_backup in deployed.items():
+                dst_file = target_root / rel_str
+                bk_file = backup / rel_str
+                try:
+                    if had_backup and bk_file.exists():
+                        shutil.copy2(bk_file, dst_file)
+                    elif dst_file.exists():
+                        dst_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            shutil.rmtree(backup, ignore_errors=True)
             return False, tr("services.mod_deploy_failed", error=exc)
 
         entry.enabled = True
@@ -121,12 +179,10 @@ class ModManager:
         if not entry.enabled:
             return True, tr("services.mod_already_disabled", name=entry.name)
         game = self.db.get_game(entry.game_id)
-        if not game or not game.install_dir:
+        if not game or (not game.install_dir and not entry.target_subdir.startswith("@abs:")):
             return False, tr("services.game_dir_missing")
 
-        target_root = Path(game.install_dir)
-        if entry.target_subdir:
-            target_root = target_root / entry.target_subdir
+        target_root = _resolve_target_root(game.install_dir, entry.target_subdir)
         backup = self._backup_dir(entry.game_id, entry.id)
 
         try:
@@ -162,7 +218,7 @@ class ModManager:
             stage = self._stage_dir(game_id, entry.id)
             if not stage.exists():
                 continue
-            prefix = entry.target_subdir.strip().strip("/\\").lower()
+            prefix = entry.target_subdir.strip().replace("\\", "/").lower()
             for root, _, files in os.walk(stage):
                 for fname in files:
                     rel = str((Path(root) / fname).relative_to(stage)).replace("\\", "/").lower()

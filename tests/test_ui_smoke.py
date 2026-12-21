@@ -57,7 +57,7 @@ def test_main_window_all_views_and_overlays(tmp_path: Path):
 
     win = MainWindow(cfg, db)
     win.show()
-    for page in ("dashboard", "library", "game", "monitor", "remote", "settings"):
+    for page in ("dashboard", "library", "game", "studio", "monitor", "remote", "settings"):
         win.navigate(page)
         app.processEvents()
 

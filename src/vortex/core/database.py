@@ -11,14 +11,26 @@ from typing import List, Optional
 
 from .config import get_data_dir
 from .models import (
+    CompatibilityResult,
+    ContentSource,
+    DownloadRecord,
+    EngineeringReport,
+    ExecutionRecord,
     Game,
+    GameInstallation,
+    GeneratedModRecord,
     GuideNote,
+    ImportAuditRecord,
+    InstalledContent,
     LocalModEntry,
     MapAsset,
     MapPin,
+    MemoryDiscovery,
     SaveSnapshot,
     TrainerMod,
     TrainerProfile,
+    TrustedKey,
+    ExtractionRecord,
 )
 
 SCHEMA = """
@@ -45,7 +57,7 @@ CREATE TABLE IF NOT EXISTS trainer_mods (
     id TEXT PRIMARY KEY,
     game_id TEXT NOT NULL,
     name TEXT NOT NULL,
-    category TEXT NOT NULL DEFAULT 'General',
+    category TEXT NOT NULL DEFAULT 'Player',
     mod_type TEXT NOT NULL DEFAULT 'toggle_freeze',
     value_type TEXT NOT NULL DEFAULT 'int32',
     address_expr TEXT NOT NULL DEFAULT '0x0',
@@ -56,6 +68,8 @@ CREATE TABLE IF NOT EXISTS trainer_mods (
     hotkey TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 0,
     description TEXT NOT NULL DEFAULT '',
+    playstyle TEXT NOT NULL DEFAULT 'assist',
+    pinned INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
 );
 
@@ -122,6 +136,216 @@ CREATE TABLE IF NOT EXISTS guide_notes (
     updated_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS game_installations (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL UNIQUE,
+    exe_path TEXT NOT NULL DEFAULT '',
+    file_version TEXT NOT NULL DEFAULT '',
+    product_version TEXT NOT NULL DEFAULT '',
+    exe_sha256 TEXT NOT NULL DEFAULT '',
+    exe_size INTEGER NOT NULL DEFAULT 0,
+    exe_mtime REAL NOT NULL DEFAULT 0.0,
+    engine_type TEXT NOT NULL DEFAULT '',
+    mod_framework TEXT NOT NULL DEFAULT '',
+    detected_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS content_sources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'local_file',
+    location TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_sync_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS catalog_trainers (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL DEFAULT 'official_local',
+    game_title TEXT NOT NULL DEFAULT '',
+    game_match_json TEXT NOT NULL DEFAULT '{}',
+    name TEXT NOT NULL DEFAULT '',
+    creator TEXT NOT NULL DEFAULT '',
+    latest_version TEXT NOT NULL DEFAULT '1.0.0',
+    updated_at TEXT NOT NULL DEFAULT '',
+    platforms_json TEXT NOT NULL DEFAULT '[]',
+    deprecated INTEGER NOT NULL DEFAULT 0,
+    deprecation_reason TEXT NOT NULL DEFAULT '',
+    trust_level TEXT NOT NULL DEFAULT 'local_verified',
+    payload_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS trainer_versions (
+    id TEXT PRIMARY KEY,
+    trainer_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    compatible_versions_json TEXT NOT NULL DEFAULT '[]',
+    compatible_hashes_json TEXT NOT NULL DEFAULT '[]',
+    integrity_sha256 TEXT NOT NULL DEFAULT '',
+    changelog_json TEXT NOT NULL DEFAULT '[]',
+    deprecated INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(trainer_id, version),
+    FOREIGN KEY (trainer_id) REFERENCES catalog_trainers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS compatibility_records (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    trainer_id TEXT NOT NULL,
+    trainer_version TEXT NOT NULL DEFAULT '',
+    detected_version TEXT NOT NULL DEFAULT '',
+    detected_hash TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'unconfirmed',
+    reason TEXT NOT NULL DEFAULT '',
+    allow_execution INTEGER NOT NULL DEFAULT 0,
+    checked_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(game_id, trainer_id),
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS installed_content (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    trainer_id TEXT NOT NULL,
+    trainer_version TEXT NOT NULL,
+    installed_at TEXT NOT NULL DEFAULT '',
+    package_hash TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    mod_ids_json TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(game_id, trainer_id),
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS download_history (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL DEFAULT '',
+    trainer_id TEXT NOT NULL DEFAULT '',
+    trainer_version TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    message TEXT NOT NULL DEFAULT '',
+    timestamp TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS execution_history (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL DEFAULT '',
+    trainer_id TEXT NOT NULL DEFAULT '',
+    option_id TEXT NOT NULL DEFAULT '',
+    option_name TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',
+    pid INTEGER NOT NULL DEFAULT 0,
+    success INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    timestamp TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS engineering_reports (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    exe_path TEXT NOT NULL DEFAULT '',
+    exe_sha256 TEXT NOT NULL DEFAULT '',
+    file_version TEXT NOT NULL DEFAULT '',
+    product_version TEXT NOT NULL DEFAULT '',
+    architecture TEXT NOT NULL DEFAULT '',
+    subsystem TEXT NOT NULL DEFAULT '',
+    engine_type TEXT NOT NULL DEFAULT '',
+    engine_variant TEXT NOT NULL DEFAULT '',
+    mod_frameworks_json TEXT NOT NULL DEFAULT '[]',
+    imports_summary_json TEXT NOT NULL DEFAULT '{}',
+    sections_summary_json TEXT NOT NULL DEFAULT '[]',
+    packed_hint INTEGER NOT NULL DEFAULT 0,
+    opportunities_json TEXT NOT NULL DEFAULT '[]',
+    version_diff_json TEXT NOT NULL DEFAULT '{}',
+    analyzed_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS memory_discoveries (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Player',
+    playstyle TEXT NOT NULL DEFAULT 'assist',
+    control_type TEXT NOT NULL DEFAULT 'toggle',
+    value_type TEXT NOT NULL DEFAULT 'int32',
+    address_expr TEXT NOT NULL DEFAULT '',
+    original_value TEXT NOT NULL DEFAULT '',
+    target_value TEXT NOT NULL DEFAULT '',
+    min_value REAL NOT NULL DEFAULT 0.0,
+    max_value REAL NOT NULL DEFAULT 1000.0,
+    step REAL NOT NULL DEFAULT 1.0,
+    validation_state TEXT NOT NULL DEFAULT 'candidate',
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    build_version TEXT NOT NULL DEFAULT '',
+    build_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS generated_mods (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    local_mod_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    mod_kind TEXT NOT NULL DEFAULT 'config_patch',
+    game_version TEXT NOT NULL DEFAULT '',
+    manifest_json TEXT NOT NULL DEFAULT '{}',
+    origin TEXT NOT NULL DEFAULT 'vortex_studio',
+    license_name TEXT NOT NULL DEFAULT 'User Local',
+    package_sha256 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS import_audits (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL DEFAULT '',
+    source_path TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    detected_format TEXT NOT NULL DEFAULT 'unknown',
+    sha256 TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL DEFAULT 'external_local',
+    license_detected TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '',
+    risk_level TEXT NOT NULL DEFAULT 'medium',
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    audited_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS trusted_keys (
+    key_id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    public_key_hex TEXT NOT NULL,
+    algorithm TEXT NOT NULL DEFAULT 'ed25519',
+    origin TEXT NOT NULL DEFAULT 'local_studio',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    revoked_reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS extraction_records (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL DEFAULT '',
+    source_path TEXT NOT NULL DEFAULT '',
+    source_sha256 TEXT NOT NULL DEFAULT '',
+    format_detected TEXT NOT NULL DEFAULT '',
+    tool_used TEXT NOT NULL DEFAULT 'GameFileAnalyzer',
+    result_status TEXT NOT NULL DEFAULT 'ok',
+    output_sha256 TEXT NOT NULL DEFAULT '',
+    license_note TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT 'local_game_install',
+    limitations TEXT NOT NULL DEFAULT '',
+    extracted_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -144,7 +368,27 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.executescript(SCHEMA)
+            self._ensure_columns()
             self._conn.commit()
+
+    def _ensure_columns(self) -> None:
+        """Idempotently migrate existing SQLite schemas without losing user data."""
+        cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(trainer_mods)").fetchall()
+        }
+        if "playstyle" not in cols:
+            self._conn.execute("ALTER TABLE trainer_mods ADD COLUMN playstyle TEXT NOT NULL DEFAULT 'assist'")
+        if "pinned" not in cols:
+            self._conn.execute("ALTER TABLE trainer_mods ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        tk_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(trusted_keys)").fetchall()
+        }
+        if "revoked" not in tk_cols:
+            self._conn.execute("ALTER TABLE trusted_keys ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
+        if "revoked_reason" not in tk_cols:
+            self._conn.execute("ALTER TABLE trusted_keys ADD COLUMN revoked_reason TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -259,6 +503,7 @@ class Database:
     # ---------------- TRAINER MODS ----------------
     @staticmethod
     def _row_to_mod(row: sqlite3.Row) -> TrainerMod:
+        keys = row.keys()
         return TrainerMod(
             id=row["id"],
             game_id=row["game_id"],
@@ -274,6 +519,8 @@ class Database:
             hotkey=row["hotkey"],
             enabled=bool(row["enabled"]),
             description=row["description"],
+            playstyle=row["playstyle"] if "playstyle" in keys and row["playstyle"] else "assist",
+            pinned=bool(row["pinned"]) if "pinned" in keys else False,
         )
 
     def list_trainer_mods(self, game_id: str) -> List[TrainerMod]:
@@ -295,8 +542,9 @@ class Database:
                 """
                 INSERT INTO trainer_mods (
                     id, game_id, name, category, mod_type, value_type, address_expr,
-                    target_value, min_value, max_value, step, hotkey, enabled, description
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    target_value, min_value, max_value, step, hotkey, enabled, description,
+                    playstyle, pinned
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name,
                     category=excluded.category,
@@ -309,7 +557,9 @@ class Database:
                     step=excluded.step,
                     hotkey=excluded.hotkey,
                     enabled=excluded.enabled,
-                    description=excluded.description
+                    description=excluded.description,
+                    playstyle=excluded.playstyle,
+                    pinned=excluded.pinned
                 """,
                 (
                     mod.id,
@@ -326,6 +576,8 @@ class Database:
                     mod.hotkey,
                     int(mod.enabled),
                     mod.description,
+                    mod.playstyle or "assist",
+                    int(mod.pinned),
                 ),
             )
             self._conn.commit()
@@ -621,6 +873,888 @@ class Database:
             self._conn.execute("DELETE FROM guide_notes WHERE id = ?", (note_id,))
             self._conn.commit()
 
+    # ---------------- GAME INSTALLATIONS ----------------
+    def get_game_installation(self, game_id: str) -> Optional[GameInstallation]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM game_installations WHERE game_id = ?", (game_id,)
+            ).fetchone()
+            if not row:
+                return None
+            return GameInstallation(
+                id=row["id"],
+                game_id=row["game_id"],
+                exe_path=row["exe_path"],
+                file_version=row["file_version"],
+                product_version=row["product_version"],
+                exe_sha256=row["exe_sha256"],
+                exe_size=int(row["exe_size"]),
+                exe_mtime=float(row["exe_mtime"]),
+                engine_type=row["engine_type"],
+                mod_framework=row["mod_framework"],
+                detected_at=row["detected_at"],
+            )
+
+    def upsert_game_installation(self, inst: GameInstallation) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO game_installations (
+                    id, game_id, exe_path, file_version, product_version, exe_sha256,
+                    exe_size, exe_mtime, engine_type, mod_framework, detected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id) DO UPDATE SET
+                    exe_path=excluded.exe_path,
+                    file_version=excluded.file_version,
+                    product_version=excluded.product_version,
+                    exe_sha256=excluded.exe_sha256,
+                    exe_size=excluded.exe_size,
+                    exe_mtime=excluded.exe_mtime,
+                    engine_type=excluded.engine_type,
+                    mod_framework=excluded.mod_framework,
+                    detected_at=excluded.detected_at
+                """,
+                (
+                    inst.id or new_id(),
+                    inst.game_id,
+                    inst.exe_path,
+                    inst.file_version,
+                    inst.product_version,
+                    inst.exe_sha256,
+                    int(inst.exe_size),
+                    float(inst.exe_mtime),
+                    inst.engine_type,
+                    inst.mod_framework,
+                    inst.detected_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    # ---------------- CONTENT SOURCES ----------------
+    def list_content_sources(self) -> List[ContentSource]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM content_sources ORDER BY source_type, name COLLATE NOCASE"
+            ).fetchall()
+            return [
+                ContentSource(
+                    id=r["id"],
+                    name=r["name"],
+                    source_type=r["source_type"],
+                    location=r["location"],
+                    enabled=bool(r["enabled"]),
+                    last_sync_at=r["last_sync_at"],
+                    last_status=r["last_status"],
+                )
+                for r in rows
+            ]
+
+    def get_content_source(self, source_id: str) -> Optional[ContentSource]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM content_sources WHERE id = ?", (source_id,)
+            ).fetchone()
+            if not r:
+                return None
+            return ContentSource(
+                id=r["id"],
+                name=r["name"],
+                source_type=r["source_type"],
+                location=r["location"],
+                enabled=bool(r["enabled"]),
+                last_sync_at=r["last_sync_at"],
+                last_status=r["last_status"],
+            )
+
+    def upsert_content_source(self, src: ContentSource) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO content_sources (id, name, source_type, location, enabled, last_sync_at, last_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    source_type=excluded.source_type,
+                    location=excluded.location,
+                    enabled=excluded.enabled,
+                    last_sync_at=excluded.last_sync_at,
+                    last_status=excluded.last_status
+                """,
+                (
+                    src.id,
+                    src.name,
+                    src.source_type,
+                    src.location,
+                    int(src.enabled),
+                    src.last_sync_at,
+                    src.last_status,
+                ),
+            )
+            self._conn.commit()
+
+    def delete_content_source(self, source_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM content_sources WHERE id = ?", (source_id,))
+            self._conn.commit()
+
+    # ---------------- CATALOG TRAINERS & VERSIONS ----------------
+    def upsert_catalog_trainer(self, row_dict: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO catalog_trainers (
+                    id, source_id, game_title, game_match_json, name, creator,
+                    latest_version, updated_at, platforms_json, deprecated,
+                    deprecation_reason, trust_level, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    source_id=excluded.source_id,
+                    game_title=excluded.game_title,
+                    game_match_json=excluded.game_match_json,
+                    name=excluded.name,
+                    creator=excluded.creator,
+                    latest_version=excluded.latest_version,
+                    updated_at=excluded.updated_at,
+                    platforms_json=excluded.platforms_json,
+                    deprecated=excluded.deprecated,
+                    deprecation_reason=excluded.deprecation_reason,
+                    trust_level=excluded.trust_level,
+                    payload_json=excluded.payload_json
+                """,
+                (
+                    row_dict["id"],
+                    row_dict.get("source_id", "official_local"),
+                    row_dict.get("game_title", ""),
+                    row_dict.get("game_match_json", "{}"),
+                    row_dict.get("name", ""),
+                    row_dict.get("creator", ""),
+                    row_dict.get("latest_version", "1.0.0"),
+                    row_dict.get("updated_at", ""),
+                    row_dict.get("platforms_json", "[]"),
+                    int(bool(row_dict.get("deprecated", False))),
+                    row_dict.get("deprecation_reason", ""),
+                    row_dict.get("trust_level", "local_verified"),
+                    row_dict.get("payload_json", "{}"),
+                ),
+            )
+            self._conn.commit()
+
+    def list_catalog_trainers(self) -> List[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM catalog_trainers ORDER BY game_title COLLATE NOCASE, name COLLATE NOCASE"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_catalog_trainer(self, trainer_id: str) -> Optional[dict]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM catalog_trainers WHERE id = ?", (trainer_id,)
+            ).fetchone()
+            return dict(r) if r else None
+
+    def upsert_trainer_version(self, row_dict: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO trainer_versions (
+                    id, trainer_id, version, updated_at, compatible_versions_json,
+                    compatible_hashes_json, integrity_sha256, changelog_json,
+                    deprecated, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trainer_id, version) DO UPDATE SET
+                    updated_at=excluded.updated_at,
+                    compatible_versions_json=excluded.compatible_versions_json,
+                    compatible_hashes_json=excluded.compatible_hashes_json,
+                    integrity_sha256=excluded.integrity_sha256,
+                    changelog_json=excluded.changelog_json,
+                    deprecated=excluded.deprecated,
+                    payload_json=excluded.payload_json
+                """,
+                (
+                    row_dict.get("id") or new_id(),
+                    row_dict["trainer_id"],
+                    row_dict["version"],
+                    row_dict.get("updated_at", ""),
+                    row_dict.get("compatible_versions_json", "[]"),
+                    row_dict.get("compatible_hashes_json", "[]"),
+                    row_dict.get("integrity_sha256", ""),
+                    row_dict.get("changelog_json", "[]"),
+                    int(bool(row_dict.get("deprecated", False))),
+                    row_dict.get("payload_json", "{}"),
+                ),
+            )
+            self._conn.commit()
+
+    def list_trainer_versions(self, trainer_id: str) -> List[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM trainer_versions WHERE trainer_id = ? ORDER BY updated_at DESC, version DESC",
+                (trainer_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ---------------- COMPATIBILITY RECORDS ----------------
+    def get_compatibility_record(self, game_id: str, trainer_id: str) -> Optional[CompatibilityResult]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM compatibility_records WHERE game_id = ? AND trainer_id = ?",
+                (game_id, trainer_id),
+            ).fetchone()
+            if not r:
+                return None
+            return CompatibilityResult(
+                id=r["id"],
+                game_id=r["game_id"],
+                trainer_id=r["trainer_id"],
+                trainer_version=r["trainer_version"],
+                detected_version=r["detected_version"],
+                detected_hash=r["detected_hash"],
+                status=r["status"],
+                reason=r["reason"],
+                allow_execution=bool(r["allow_execution"]),
+                checked_at=r["checked_at"],
+            )
+
+    def upsert_compatibility_record(self, rec: CompatibilityResult) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO compatibility_records (
+                    id, game_id, trainer_id, trainer_version, detected_version,
+                    detected_hash, status, reason, allow_execution, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, trainer_id) DO UPDATE SET
+                    trainer_version=excluded.trainer_version,
+                    detected_version=excluded.detected_version,
+                    detected_hash=excluded.detected_hash,
+                    status=excluded.status,
+                    reason=excluded.reason,
+                    allow_execution=excluded.allow_execution,
+                    checked_at=excluded.checked_at
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.trainer_id,
+                    rec.trainer_version,
+                    rec.detected_version,
+                    rec.detected_hash,
+                    rec.status,
+                    rec.reason,
+                    int(rec.allow_execution),
+                    rec.checked_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    # ---------------- INSTALLED CONTENT ----------------
+    def list_installed_content(self, game_id: Optional[str] = None) -> List[InstalledContent]:
+        with self._lock:
+            if game_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM installed_content WHERE game_id = ? ORDER BY installed_at DESC",
+                    (game_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM installed_content ORDER BY installed_at DESC"
+                ).fetchall()
+            return [
+                InstalledContent(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    trainer_id=r["trainer_id"],
+                    trainer_version=r["trainer_version"],
+                    installed_at=r["installed_at"],
+                    package_hash=r["package_hash"],
+                    active=bool(r["active"]),
+                    mod_ids_json=r["mod_ids_json"],
+                )
+                for r in rows
+            ]
+
+    def get_installed_content(self, game_id: str, trainer_id: str) -> Optional[InstalledContent]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM installed_content WHERE game_id = ? AND trainer_id = ?",
+                (game_id, trainer_id),
+            ).fetchone()
+            if not r:
+                return None
+            return InstalledContent(
+                id=r["id"],
+                game_id=r["game_id"],
+                trainer_id=r["trainer_id"],
+                trainer_version=r["trainer_version"],
+                installed_at=r["installed_at"],
+                package_hash=r["package_hash"],
+                active=bool(r["active"]),
+                mod_ids_json=r["mod_ids_json"],
+            )
+
+    def upsert_installed_content(self, entry: InstalledContent) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO installed_content (
+                    id, game_id, trainer_id, trainer_version, installed_at,
+                    package_hash, active, mod_ids_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, trainer_id) DO UPDATE SET
+                    trainer_version=excluded.trainer_version,
+                    installed_at=excluded.installed_at,
+                    package_hash=excluded.package_hash,
+                    active=excluded.active,
+                    mod_ids_json=excluded.mod_ids_json
+                """,
+                (
+                    entry.id or new_id(),
+                    entry.game_id,
+                    entry.trainer_id,
+                    entry.trainer_version,
+                    entry.installed_at or now_iso(),
+                    entry.package_hash,
+                    int(entry.active),
+                    entry.mod_ids_json,
+                ),
+            )
+            self._conn.commit()
+
+    def delete_installed_content(self, game_id: str, trainer_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM installed_content WHERE game_id = ? AND trainer_id = ?",
+                (game_id, trainer_id),
+            )
+            self._conn.commit()
+
+    # ---------------- DOWNLOAD & EXECUTION HISTORY ----------------
+    def add_download_record(self, rec: DownloadRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO download_history (id, source_id, trainer_id, trainer_version, status, message, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.source_id,
+                    rec.trainer_id,
+                    rec.trainer_version,
+                    rec.status,
+                    rec.message,
+                    rec.timestamp or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_download_history(self, limit: int = 50) -> List[DownloadRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM download_history ORDER BY timestamp DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [
+                DownloadRecord(
+                    id=r["id"],
+                    source_id=r["source_id"],
+                    trainer_id=r["trainer_id"],
+                    trainer_version=r["trainer_version"],
+                    status=r["status"],
+                    message=r["message"],
+                    timestamp=r["timestamp"],
+                )
+                for r in rows
+            ]
+
+    def add_execution_record(self, rec: ExecutionRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO execution_history (
+                    id, game_id, trainer_id, option_id, option_name, action, pid, success, message, timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.trainer_id,
+                    rec.option_id,
+                    rec.option_name,
+                    rec.action,
+                    int(rec.pid),
+                    int(rec.success),
+                    rec.message,
+                    rec.timestamp or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_execution_history(self, game_id: Optional[str] = None, limit: int = 100) -> List[ExecutionRecord]:
+        with self._lock:
+            if game_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM execution_history WHERE game_id = ? ORDER BY timestamp DESC LIMIT ?",
+                    (game_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM execution_history ORDER BY timestamp DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [
+                ExecutionRecord(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    trainer_id=r["trainer_id"],
+                    option_id=r["option_id"],
+                    option_name=r["option_name"],
+                    action=r["action"],
+                    pid=int(r["pid"]),
+                    success=bool(r["success"]),
+                    message=r["message"],
+                    timestamp=r["timestamp"],
+                )
+                for r in rows
+            ]
+
+    # ---------------- ENGINEERING REPORTS ----------------
+    @staticmethod
+    def _row_to_report(r: sqlite3.Row) -> EngineeringReport:
+        return EngineeringReport(
+            id=r["id"],
+            game_id=r["game_id"],
+            exe_path=r["exe_path"],
+            exe_sha256=r["exe_sha256"],
+            file_version=r["file_version"],
+            product_version=r["product_version"],
+            architecture=r["architecture"],
+            subsystem=r["subsystem"],
+            engine_type=r["engine_type"],
+            engine_variant=r["engine_variant"],
+            mod_frameworks_json=r["mod_frameworks_json"],
+            imports_summary_json=r["imports_summary_json"],
+            sections_summary_json=r["sections_summary_json"],
+            packed_hint=bool(r["packed_hint"]),
+            opportunities_json=r["opportunities_json"],
+            version_diff_json=r["version_diff_json"],
+            analyzed_at=r["analyzed_at"],
+        )
+
+    def insert_engineering_report(self, rep: EngineeringReport) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO engineering_reports (
+                    id, game_id, exe_path, exe_sha256, file_version, product_version,
+                    architecture, subsystem, engine_type, engine_variant,
+                    mod_frameworks_json, imports_summary_json, sections_summary_json,
+                    packed_hint, opportunities_json, version_diff_json, analyzed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rep.id or new_id(),
+                    rep.game_id,
+                    rep.exe_path,
+                    rep.exe_sha256,
+                    rep.file_version,
+                    rep.product_version,
+                    rep.architecture,
+                    rep.subsystem,
+                    rep.engine_type,
+                    rep.engine_variant,
+                    rep.mod_frameworks_json,
+                    rep.imports_summary_json,
+                    rep.sections_summary_json,
+                    int(rep.packed_hint),
+                    rep.opportunities_json,
+                    rep.version_diff_json,
+                    rep.analyzed_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_latest_engineering_report(self, game_id: str) -> Optional[EngineeringReport]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM engineering_reports WHERE game_id = ? ORDER BY analyzed_at DESC, rowid DESC LIMIT 1",
+                (game_id,),
+            ).fetchone()
+            return self._row_to_report(r) if r else None
+
+    def list_engineering_reports(self, game_id: Optional[str] = None, limit: int = 50) -> List[EngineeringReport]:
+        with self._lock:
+            if game_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM engineering_reports WHERE game_id = ? ORDER BY analyzed_at DESC, rowid DESC LIMIT ?",
+                    (game_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM engineering_reports ORDER BY analyzed_at DESC, rowid DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [self._row_to_report(r) for r in rows]
+
+    # ---------------- MEMORY DISCOVERIES ----------------
+    @staticmethod
+    def _row_to_discovery(r: sqlite3.Row) -> MemoryDiscovery:
+        return MemoryDiscovery(
+            id=r["id"],
+            game_id=r["game_id"],
+            label=r["label"],
+            category=r["category"],
+            playstyle=r["playstyle"],
+            control_type=r["control_type"],
+            value_type=r["value_type"],
+            address_expr=r["address_expr"],
+            original_value=r["original_value"],
+            target_value=r["target_value"],
+            min_value=float(r["min_value"]),
+            max_value=float(r["max_value"]),
+            step=float(r["step"]),
+            validation_state=r["validation_state"],
+            evidence_json=r["evidence_json"],
+            build_version=r["build_version"],
+            build_hash=r["build_hash"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    def upsert_memory_discovery(self, d: MemoryDiscovery) -> None:
+        now = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO memory_discoveries (
+                    id, game_id, label, category, playstyle, control_type, value_type,
+                    address_expr, original_value, target_value, min_value, max_value, step,
+                    validation_state, evidence_json, build_version, build_hash, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    label=excluded.label,
+                    category=excluded.category,
+                    playstyle=excluded.playstyle,
+                    control_type=excluded.control_type,
+                    value_type=excluded.value_type,
+                    address_expr=excluded.address_expr,
+                    original_value=excluded.original_value,
+                    target_value=excluded.target_value,
+                    min_value=excluded.min_value,
+                    max_value=excluded.max_value,
+                    step=excluded.step,
+                    validation_state=excluded.validation_state,
+                    evidence_json=excluded.evidence_json,
+                    build_version=excluded.build_version,
+                    build_hash=excluded.build_hash,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    d.id or new_id(),
+                    d.game_id,
+                    d.label,
+                    d.category,
+                    d.playstyle,
+                    d.control_type,
+                    d.value_type,
+                    d.address_expr,
+                    str(d.original_value),
+                    str(d.target_value),
+                    float(d.min_value),
+                    float(d.max_value),
+                    float(d.step),
+                    d.validation_state,
+                    d.evidence_json,
+                    d.build_version,
+                    d.build_hash,
+                    d.created_at or now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def get_memory_discovery(self, discovery_id: str) -> Optional[MemoryDiscovery]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM memory_discoveries WHERE id = ?", (discovery_id,)
+            ).fetchone()
+            return self._row_to_discovery(r) if r else None
+
+    def list_memory_discoveries(self, game_id: str) -> List[MemoryDiscovery]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory_discoveries WHERE game_id = ? ORDER BY updated_at DESC, label COLLATE NOCASE",
+                (game_id,),
+            ).fetchall()
+            return [self._row_to_discovery(r) for r in rows]
+
+    def delete_memory_discovery(self, discovery_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM memory_discoveries WHERE id = ?", (discovery_id,))
+            self._conn.commit()
+
+    # ---------------- GENERATED MODS ----------------
+    def insert_generated_mod(self, rec: GeneratedModRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO generated_mods (
+                    id, game_id, local_mod_id, name, mod_kind, game_version,
+                    manifest_json, origin, license_name, package_sha256, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.local_mod_id,
+                    rec.name,
+                    rec.mod_kind,
+                    rec.game_version,
+                    rec.manifest_json,
+                    rec.origin,
+                    rec.license_name,
+                    rec.package_sha256,
+                    rec.created_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_generated_mods(self, game_id: Optional[str] = None) -> List[GeneratedModRecord]:
+        with self._lock:
+            if game_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM generated_mods WHERE game_id = ? ORDER BY created_at DESC",
+                    (game_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM generated_mods ORDER BY created_at DESC"
+                ).fetchall()
+            return [
+                GeneratedModRecord(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    local_mod_id=r["local_mod_id"],
+                    name=r["name"],
+                    mod_kind=r["mod_kind"],
+                    game_version=r["game_version"],
+                    manifest_json=r["manifest_json"],
+                    origin=r["origin"],
+                    license_name=r["license_name"],
+                    package_sha256=r["package_sha256"],
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
+
+    # ---------------- IMPORT AUDITS ----------------
+    @staticmethod
+    def _row_to_audit(r: sqlite3.Row) -> ImportAuditRecord:
+        return ImportAuditRecord(
+            id=r["id"],
+            game_id=r["game_id"],
+            source_path=r["source_path"],
+            file_name=r["file_name"],
+            detected_format=r["detected_format"],
+            sha256=r["sha256"],
+            size_bytes=int(r["size_bytes"]),
+            origin=r["origin"],
+            license_detected=r["license_detected"],
+            attribution=r["attribution"],
+            risk_level=r["risk_level"],
+            findings_json=r["findings_json"],
+            status=r["status"],
+            audited_at=r["audited_at"],
+        )
+
+    def upsert_import_audit(self, rec: ImportAuditRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO import_audits (
+                    id, game_id, source_path, file_name, detected_format, sha256,
+                    size_bytes, origin, license_detected, attribution, risk_level,
+                    findings_json, status, audited_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status=excluded.status,
+                    findings_json=excluded.findings_json,
+                    risk_level=excluded.risk_level,
+                    license_detected=excluded.license_detected,
+                    attribution=excluded.attribution
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.source_path,
+                    rec.file_name,
+                    rec.detected_format,
+                    rec.sha256,
+                    int(rec.size_bytes),
+                    rec.origin,
+                    rec.license_detected,
+                    rec.attribution,
+                    rec.risk_level,
+                    rec.findings_json,
+                    rec.status,
+                    rec.audited_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_import_audit(self, audit_id: str) -> Optional[ImportAuditRecord]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM import_audits WHERE id = ?", (audit_id,)
+            ).fetchone()
+            return self._row_to_audit(r) if r else None
+
+    def list_import_audits(self, limit: int = 100) -> List[ImportAuditRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM import_audits ORDER BY audited_at DESC, rowid DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [self._row_to_audit(r) for r in rows]
+
+    # ---------------- TRUSTED KEYS ----------------
+    def upsert_trusted_key(self, tk: TrustedKey) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO trusted_keys (
+                    key_id, label, public_key_hex, algorithm, origin, enabled, revoked, revoked_reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key_id) DO UPDATE SET
+                    label=excluded.label,
+                    public_key_hex=excluded.public_key_hex,
+                    algorithm=excluded.algorithm,
+                    origin=excluded.origin,
+                    enabled=excluded.enabled,
+                    revoked=excluded.revoked,
+                    revoked_reason=excluded.revoked_reason
+                """,
+                (
+                    tk.key_id,
+                    tk.label,
+                    tk.public_key_hex,
+                    tk.algorithm,
+                    tk.origin,
+                    int(tk.enabled),
+                    int(tk.revoked),
+                    tk.revoked_reason,
+                    tk.created_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_trusted_key(self, key_id: str) -> Optional[TrustedKey]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM trusted_keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            if not r:
+                return None
+            keys = r.keys()
+            return TrustedKey(
+                key_id=r["key_id"],
+                label=r["label"],
+                public_key_hex=r["public_key_hex"],
+                algorithm=r["algorithm"],
+                origin=r["origin"],
+                enabled=bool(r["enabled"]),
+                revoked=bool(r["revoked"]) if "revoked" in keys else False,
+                revoked_reason=r["revoked_reason"] if "revoked_reason" in keys else "",
+                created_at=r["created_at"],
+            )
+
+    def list_trusted_keys(self) -> List[TrustedKey]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM trusted_keys ORDER BY created_at DESC, label COLLATE NOCASE"
+            ).fetchall()
+            out: List[TrustedKey] = []
+            for r in rows:
+                keys = r.keys()
+                out.append(
+                    TrustedKey(
+                        key_id=r["key_id"],
+                        label=r["label"],
+                        public_key_hex=r["public_key_hex"],
+                        algorithm=r["algorithm"],
+                        origin=r["origin"],
+                        enabled=bool(r["enabled"]),
+                        revoked=bool(r["revoked"]) if "revoked" in keys else False,
+                        revoked_reason=r["revoked_reason"] if "revoked_reason" in keys else "",
+                        created_at=r["created_at"],
+                    )
+                )
+            return out
+
+    def delete_trusted_key(self, key_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM trusted_keys WHERE key_id = ?", (key_id,))
+            self._conn.commit()
+
+    # ---------------- EXTRACTION RECORDS ----------------
+    def insert_extraction_record(self, rec: ExtractionRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO extraction_records (
+                    id, game_id, source_path, source_sha256, format_detected,
+                    tool_used, result_status, output_sha256, license_note,
+                    origin, limitations, extracted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.source_path,
+                    rec.source_sha256,
+                    rec.format_detected,
+                    rec.tool_used,
+                    rec.result_status,
+                    rec.output_sha256,
+                    rec.license_note,
+                    rec.origin,
+                    rec.limitations,
+                    rec.extracted_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_extraction_records(self, game_id: Optional[str] = None, limit: int = 100) -> List[ExtractionRecord]:
+        with self._lock:
+            if game_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM extraction_records WHERE game_id = ? ORDER BY extracted_at DESC LIMIT ?",
+                    (game_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM extraction_records ORDER BY extracted_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [
+                ExtractionRecord(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    source_path=r["source_path"],
+                    source_sha256=r["source_sha256"],
+                    format_detected=r["format_detected"],
+                    tool_used=r["tool_used"],
+                    result_status=r["result_status"],
+                    output_sha256=r["output_sha256"],
+                    license_note=r["license_note"],
+                    origin=r["origin"],
+                    limitations=r["limitations"],
+                    extracted_at=r["extracted_at"],
+                )
+                for r in rows
+            ]
+
     # ---------------- JSON BACKUP / RESTORE ----------------
     def export_backup_json(self, output_path: Path) -> None:
         tables = [
@@ -632,8 +1766,22 @@ class Database:
             "map_assets",
             "map_pins",
             "guide_notes",
+            "game_installations",
+            "content_sources",
+            "catalog_trainers",
+            "trainer_versions",
+            "compatibility_records",
+            "installed_content",
+            "download_history",
+            "execution_history",
+            "engineering_reports",
+            "memory_discoveries",
+            "generated_mods",
+            "import_audits",
+            "trusted_keys",
+            "extraction_records",
         ]
-        dump: dict = {"schema_version": 1, "exported_at": now_iso(), "tables": {}}
+        dump: dict = {"schema_version": 4, "exported_at": now_iso(), "tables": {}}
         with self._lock:
             for t in tables:
                 rows = self._conn.execute(f"SELECT * FROM {t}").fetchall()
@@ -652,6 +1800,20 @@ class Database:
             "map_assets",
             "map_pins",
             "guide_notes",
+            "game_installations",
+            "content_sources",
+            "catalog_trainers",
+            "trainer_versions",
+            "compatibility_records",
+            "installed_content",
+            "download_history",
+            "execution_history",
+            "engineering_reports",
+            "memory_discoveries",
+            "generated_mods",
+            "import_audits",
+            "trusted_keys",
+            "extraction_records",
         ]
         total = 0
         with self._lock:

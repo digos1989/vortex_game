@@ -9,6 +9,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -39,14 +40,27 @@ from PySide6.QtWidgets import (
 
 from ...core.config import get_data_dir
 from ...core.database import Database, new_id, now_iso
-from ...core.models import Game, GuideNote, MapAsset, MapPin, TrainerMod
-from ...localization import fmt_bytes, fmt_datetime, fmt_playtime, tr
+from ...core.models import Game, GuideNote, MapAsset, MapPin, TrainerMod, TrainerOptionDef, TrainerPackageDef
+from ...localization import fmt_bytes, fmt_datetime, fmt_playtime, get_language_manager, tr
+from ...services.catalog_manager import CatalogManager
+from ...services.compatibility import (
+    COMPAT_COMPATIBLE,
+    COMPAT_INCOMPATIBLE,
+    COMPAT_OUTDATED,
+    COMPAT_UNCONFIRMED,
+    COMPAT_UNDER_REVIEW,
+    COMPAT_UPDATE_AVAILABLE,
+    CompatibilityEngine,
+)
+from ...services.mod_catalog import ModCatalogService
 from ...services.mod_manager import ModManager
 from ...services.save_manager import SaveManager, detect_save_directory
 from ...services.trainer_engine import TrainerEngine
+from ...services.trainer_runtime import TrainerRuntimeController
 from ...win32.process import find_process_for_game, list_running_processes, set_process_priority
 from ..icons import make_icon
 from ..theme import TOKENS
+from ..widgets.collapsible_section import CollapsibleSection
 from ..widgets.hotkey_edit import HotkeyEdit
 from ..widgets.map_canvas import PIN_COLORS, MapCanvas
 from ..widgets.toggle_switch import ToggleSwitch
@@ -75,6 +89,165 @@ _MAP_CAT_KEYS = (
     ("Resource", "maps.cat_resource"),
 )
 
+_PLAYSTYLE_FILTERS = (
+    ("all", "trainer.playstyle_all"),
+    ("assist", "trainer.playstyle_assist"),
+    ("easier", "trainer.playstyle_easier"),
+    ("sandbox", "trainer.playstyle_sandbox"),
+)
+
+_STANDARD_CATEGORIES = (
+    ("Player", "trainer.cat_player"),
+    ("Inventory", "trainer.cat_inventory"),
+    ("Stats", "trainer.cat_stats"),
+    ("Vehicles", "trainer.cat_vehicles"),
+    ("Teleport", "trainer.cat_teleport"),
+)
+
+_CATEGORY_ORDER = {cat_id: i for i, (cat_id, _k) in enumerate(_STANDARD_CATEGORIES)}
+_CATEGORY_LABEL_KEYS = {cat_id.lower(): tkey for cat_id, tkey in _STANDARD_CATEGORIES}
+
+
+_COMPAT_TONE = {
+    COMPAT_COMPATIBLE: "success",
+    COMPAT_UNCONFIRMED: "warning",
+    COMPAT_UPDATE_AVAILABLE: "info",
+    COMPAT_OUTDATED: "warning",
+    COMPAT_INCOMPATIBLE: "error",
+    COMPAT_UNDER_REVIEW: "neutral",
+}
+
+
+def _category_display_name(raw_cat: str) -> str:
+    key = _CATEGORY_LABEL_KEYS.get((raw_cat or "").strip().lower())
+    return tr(key) if key else (raw_cat or tr("trainer.cat_player"))
+
+
+class _ModSuggestionsDialog(QDialog):
+    mod_added = Signal()
+
+    def __init__(self, db: Database, catalog: ModCatalogService, game: Game, parent=None) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.catalog = catalog
+        self.game = game
+        self.setWindowTitle(tr("suggestions.dialog_title"))
+        self.resize(680, 520)
+
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr("suggestions.search_placeholder"))
+        self.search.textChanged.connect(self._render)
+        self.ps_combo = QComboBox()
+        for pid, pk in _PLAYSTYLE_FILTERS:
+            self.ps_combo.addItem(tr(pk), pid)
+        self.ps_combo.currentIndexChanged.connect(self._render)
+        upd_btn = QPushButton(tr("suggestions.import_catalog"))
+        upd_btn.clicked.connect(self._import_catalog)
+        top.addWidget(self.search, 1)
+        top.addWidget(self.ps_combo)
+        top.addWidget(upd_btn)
+        lay.addLayout(top)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.host = QWidget()
+        self.host.setStyleSheet("background: transparent;")
+        self.list_lay = QVBoxLayout(self.host)
+        self.list_lay.setContentsMargins(0, 2, 6, 6)
+        self.list_lay.setSpacing(8)
+        self.list_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.scroll.setWidget(self.host)
+        lay.addWidget(self.scroll, 1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton(tr("common.close"))
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        lay.addLayout(close_row)
+
+        self._render()
+
+    def _import_catalog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("suggestions.import_catalog"), "", tr("trainer.import_json_filter")
+        )
+        if not path:
+            return
+        ok, msg, cnt = self.catalog.import_catalog_file(Path(path))
+        if ok:
+            QMessageBox.information(self, tr("suggestions.dialog_title"), tr("suggestions.catalog_updated", count=cnt))
+            self._render()
+        else:
+            QMessageBox.warning(self, tr("suggestions.dialog_title"), msg)
+
+    def _render(self) -> None:
+        while self.list_lay.count():
+            it = self.list_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+        lang = get_language_manager().current_language
+        items = self.catalog.get_suggestions(
+            game_title=self.game.title,
+            playstyle=str(self.ps_combo.currentData() or "all"),
+            query=self.search.text(),
+            lang=lang,
+        )
+        if not items:
+            lbl = QLabel(tr("suggestions.empty_state"))
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setObjectName("Muted")
+            lbl.setStyleSheet("padding: 40px;")
+            self.list_lay.addWidget(lbl)
+            return
+
+        for s in items:
+            card = QFrame()
+            card.setObjectName("Card")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(14, 10, 14, 10)
+            row.setSpacing(10)
+
+            info = QVBoxLayout()
+            info.setSpacing(3)
+            trow = QHBoxLayout()
+            trow.setSpacing(6)
+            nm = QLabel(s.display_name(lang))
+            nm.setStyleSheet(f"font-weight: 700; color: {TOKENS['text_primary']};")
+            tag = StatusBadge(
+                tr("suggestions.universal_tag") if s.game.lower() == "universal" else tr("suggestions.game_specific_tag"),
+                "neutral" if s.game.lower() == "universal" else "purple",
+            )
+            cat_badge = StatusBadge(_category_display_name(s.category), "info")
+            trow.addWidget(nm)
+            trow.addWidget(tag)
+            trow.addWidget(cat_badge)
+            trow.addStretch(1)
+
+            desc = QLabel(s.display_desc(lang))
+            desc.setObjectName("Aux")
+            desc.setWordWrap(True)
+            info.addLayout(trow)
+            info.addWidget(desc)
+            row.addLayout(info, 1)
+
+            add_btn = QPushButton(tr("suggestions.add_btn"))
+            add_btn.setObjectName("PrimaryBtn")
+            add_btn.clicked.connect(lambda _=False, sg=s: self._add(sg))
+            row.addWidget(add_btn)
+            self.list_lay.addWidget(card)
+
+    def _add(self, suggestion) -> None:
+        lang = get_language_manager().current_language
+        mod = self.catalog.build_trainer_mod(self.game.id, suggestion, lang=lang)
+        self.db.upsert_trainer_mod(mod)
+        self.mod_added.emit()
+
 
 class _ModEditorDialog(QDialog):
     def __init__(self, game_id: str, existing: Optional[TrainerMod] = None, parent=None) -> None:
@@ -88,7 +261,22 @@ class _ModEditorDialog(QDialog):
         form = QFormLayout()
 
         self.name_edit = QLineEdit(existing.name if existing else "")
-        self.cat_edit = QLineEdit(existing.category if existing else "General")
+        self.cat_edit = QComboBox()
+        self.cat_edit.setEditable(True)
+        for cat_id, _k in _STANDARD_CATEGORIES:
+            self.cat_edit.addItem(cat_id)
+        self.cat_edit.setCurrentText(existing.category if existing else "Player")
+
+        self.playstyle_combo = QComboBox()
+        for ps_id, ps_key in _PLAYSTYLE_FILTERS[1:]:
+            self.playstyle_combo.addItem(tr(ps_key), ps_id)
+        if existing:
+            pidx = self.playstyle_combo.findData(existing.playstyle)
+            if pidx >= 0:
+                self.playstyle_combo.setCurrentIndex(pidx)
+
+        self.pinned_chk = QCheckBox(tr("mod_editor.pinned"))
+        self.pinned_chk.setChecked(existing.pinned if existing else False)
 
         self.mod_type_combo = QComboBox()
         for m_id, m_key in _MOD_TYPE_OPTIONS:
@@ -124,6 +312,8 @@ class _ModEditorDialog(QDialog):
 
         form.addRow(tr("mod_editor.name"), self.name_edit)
         form.addRow(tr("mod_editor.category"), self.cat_edit)
+        form.addRow(tr("mod_editor.playstyle"), self.playstyle_combo)
+        form.addRow("", self.pinned_chk)
         form.addRow(tr("mod_editor.mod_type"), self.mod_type_combo)
         form.addRow(tr("mod_editor.value_type"), self.val_type_combo)
         form.addRow(tr("mod_editor.address"), self.addr_edit)
@@ -152,7 +342,7 @@ class _ModEditorDialog(QDialog):
             id=self.existing.id if self.existing else new_id(),
             game_id=self.game_id,
             name=name,
-            category=self.cat_edit.text().strip() or "General",
+            category=self.cat_edit.currentText().strip() or "Player",
             mod_type=str(self.mod_type_combo.currentData() or "toggle_freeze"),
             value_type=self.val_type_combo.currentText(),
             address_expr=self.addr_edit.text().strip() or "0x0",
@@ -163,6 +353,8 @@ class _ModEditorDialog(QDialog):
             hotkey=self.hotkey_edit.hotkey(),
             enabled=self.existing.enabled if self.existing else False,
             description=self.desc_edit.text().strip(),
+            playstyle=str(self.playstyle_combo.currentData() or "assist"),
+            pinned=self.pinned_chk.isChecked(),
         )
 
 
@@ -272,6 +464,9 @@ class GameDetailView(QWidget):
         engine: TrainerEngine,
         save_mgr: SaveManager,
         mod_mgr: ModManager,
+        catalog_mgr: Optional[CatalogManager] = None,
+        compat_engine: Optional[CompatibilityEngine] = None,
+        runtime: Optional[TrainerRuntimeController] = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -279,10 +474,27 @@ class GameDetailView(QWidget):
         self.engine = engine
         self.save_mgr = save_mgr
         self.mod_mgr = mod_mgr
+        self.catalog = ModCatalogService()
+        self.compat_engine = compat_engine or CompatibilityEngine(db)
+        self.catalog_mgr = catalog_mgr or CatalogManager(db, parent=self)
+        self.runtime = runtime or TrainerRuntimeController(db, engine, self.compat_engine, self.catalog_mgr, parent=self)
         self.game: Optional[Game] = None
         self._live_labels: dict[str, QLabel] = {}
+        self._option_meta: dict[str, TrainerOptionDef] = {}
+        self._active_playstyle: str = "all"
         self._current_map_id: Optional[str] = None
         self._current_guide_id: Optional[str] = None
+
+        self.catalog_mgr.catalog_updated.connect(lambda _n: self._refresh_trainers() if self.game else None)
+        self.catalog_mgr.installed_changed.connect(
+            lambda gid: (self.engine.reload_active_game(), self._refresh_trainers()) if self.game and gid == self.game.id else None
+        )
+        self.catalog_mgr.sync_finished.connect(
+            lambda ok, msg: (
+                self.status_toast.emit("success" if ok else "warning", tr("catalog.sync_done", msg=msg)),
+                self._refresh_trainers() if self.game else None,
+            )
+        )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 16, 24, 16)
@@ -301,11 +513,26 @@ class GameDetailView(QWidget):
         self.back_btn.clicked.connect(self.back_requested.emit)
         left.addWidget(self.back_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
+        title_line = QHBoxLayout()
+        title_line.setSpacing(10)
         self.title_lbl = QLabel()
-        self.title_lbl.setStyleSheet("font-size: 24px; font-weight: 800; color: #F8FAFC;")
+        self.title_lbl.setStyleSheet("font-size: 24px; font-weight: 800; color: #F5F3FA;")
+        self.launcher_badge = StatusBadge("", "purple")
+        self.version_badge = StatusBadge("", "neutral")
+        self.compat_badge = StatusBadge("", "neutral")
+        self.framework_badge = StatusBadge("", "info")
+        self.framework_badge.setVisible(False)
+        self.mods_count_badge = StatusBadge("", "neutral")
+        title_line.addWidget(self.title_lbl)
+        title_line.addWidget(self.launcher_badge)
+        title_line.addWidget(self.version_badge)
+        title_line.addWidget(self.compat_badge)
+        title_line.addWidget(self.framework_badge)
+        title_line.addWidget(self.mods_count_badge)
+        title_line.addStretch(1)
         self.meta_lbl = QLabel("")
-        self.meta_lbl.setStyleSheet("color: #CBD5E1; font-size: 12px;")
-        left.addWidget(self.title_lbl)
+        self.meta_lbl.setStyleSheet("color: #B4ADBF; font-size: 12px;")
+        left.addLayout(title_line)
         left.addWidget(self.meta_lbl)
         blay.addLayout(left, 1)
 
@@ -363,6 +590,39 @@ class GameDetailView(QWidget):
         lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(10)
 
+        # Automatic Trainer Strip (populated per game from local/remote catalog)
+        self.catalog_strip = QFrame()
+        self.catalog_strip.setObjectName("CardElevated")
+        self.catalog_strip_lay = QVBoxLayout(self.catalog_strip)
+        self.catalog_strip_lay.setContentsMargins(14, 10, 14, 10)
+        self.catalog_strip_lay.setSpacing(8)
+        lay.addWidget(self.catalog_strip)
+
+        # Playstyle filter pills (All / Assist / Easier / Sandbox)
+        ps_bar = QFrame()
+        ps_bar.setObjectName("ToolbarCard")
+        ps_lay = QHBoxLayout(ps_bar)
+        ps_lay.setContentsMargins(10, 7, 10, 7)
+        ps_lay.setSpacing(8)
+        self._ps_btns: dict[str, QPushButton] = {}
+        for ps_id, _tkey in _PLAYSTYLE_FILTERS:
+            btn = QPushButton()
+            btn.setObjectName("FilterPill")
+            btn.setProperty("active", ps_id == "all")
+            btn.clicked.connect(lambda _=False, p=ps_id: self._set_playstyle_filter(p))
+            ps_lay.addWidget(btn)
+            self._ps_btns[ps_id] = btn
+        ps_lay.addStretch(1)
+        self.sync_cat_btn = QPushButton()
+        self.sync_cat_btn.clicked.connect(self._sync_catalog)
+        ps_lay.addWidget(self.sync_cat_btn)
+        self.suggestions_btn = QPushButton()
+        self.suggestions_btn.setObjectName("Accent2Btn")
+        self.suggestions_btn.clicked.connect(self._open_suggestions)
+        ps_lay.addWidget(self.suggestions_btn)
+        lay.addWidget(ps_bar)
+
+        # Presets bar
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.profile_combo = QComboBox()
@@ -374,25 +634,11 @@ class GameDetailView(QWidget):
         self.auto_prof_btn = QPushButton()
         self.auto_prof_btn.clicked.connect(self._set_auto_profile)
 
-        self.imp_ct_btn = QPushButton()
-        self.imp_ct_btn.clicked.connect(self._import_ct)
-        self.imp_json_btn = QPushButton()
-        self.imp_json_btn.clicked.connect(self._import_json)
-        self.exp_json_btn = QPushButton()
-        self.exp_json_btn.clicked.connect(self._export_json)
-        self.add_mod_btn = QPushButton()
-        self.add_mod_btn.setObjectName("PrimaryBtn")
-        self.add_mod_btn.clicked.connect(self._new_mod)
-
         bar.addWidget(self.profile_combo)
         bar.addWidget(self.apply_prof_btn)
         bar.addWidget(self.save_prof_btn)
         bar.addWidget(self.auto_prof_btn)
         bar.addStretch(1)
-        bar.addWidget(self.imp_ct_btn)
-        bar.addWidget(self.imp_json_btn)
-        bar.addWidget(self.exp_json_btn)
-        bar.addWidget(self.add_mod_btn)
         lay.addLayout(bar)
 
         scroll = QScrollArea()
@@ -405,6 +651,37 @@ class GameDetailView(QWidget):
         self.mods_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self.mods_host)
         lay.addWidget(scroll, 1)
+
+        # Collapsible Advanced / Creator Tools section
+        self.adv_tools_sec = CollapsibleSection(
+            tr("catalog.advanced_tools_title"),
+            active_count=0,
+            total_count=5,
+            expanded=False,
+            accent_color=TOKENS["text_muted"],
+        )
+        adv_row_w = QWidget()
+        adv_row = QHBoxLayout(adv_row_w)
+        adv_row.setContentsMargins(0, 4, 0, 2)
+        adv_row.setSpacing(8)
+        self.add_mod_btn = QPushButton()
+        self.add_mod_btn.clicked.connect(self._new_mod)
+        self.imp_creator_btn = QPushButton()
+        self.imp_creator_btn.clicked.connect(self._import_creator_package)
+        self.imp_ct_btn = QPushButton()
+        self.imp_ct_btn.clicked.connect(self._import_ct)
+        self.imp_json_btn = QPushButton()
+        self.imp_json_btn.clicked.connect(self._import_json)
+        self.exp_json_btn = QPushButton()
+        self.exp_json_btn.clicked.connect(self._export_json)
+        adv_row.addWidget(self.add_mod_btn)
+        adv_row.addWidget(self.imp_creator_btn)
+        adv_row.addWidget(self.imp_ct_btn)
+        adv_row.addWidget(self.imp_json_btn)
+        adv_row.addWidget(self.exp_json_btn)
+        adv_row.addStretch(1)
+        self.adv_tools_sec.add_widget(adv_row_w)
+        lay.addWidget(self.adv_tools_sec)
         return w
 
     def _build_saves_tab(self) -> QWidget:
@@ -592,10 +869,17 @@ class GameDetailView(QWidget):
         self.apply_prof_btn.setText(tr("trainer.apply_profile"))
         self.save_prof_btn.setText(tr("trainer.save_profile"))
         self.auto_prof_btn.setText(tr("trainer.set_auto_apply"))
+        self.sync_cat_btn.setText(tr("catalog.sync_btn"))
+        self.suggestions_btn.setText(tr("trainer.suggestions_btn"))
+        for ps_id, tkey in _PLAYSTYLE_FILTERS:
+            if ps_id in self._ps_btns:
+                self._ps_btns[ps_id].setText(tr(tkey))
+        self.imp_creator_btn.setText(tr("catalog.import_creator_btn"))
         self.imp_ct_btn.setText(tr("trainer.import_ct"))
         self.imp_json_btn.setText(tr("trainer.import_json"))
         self.exp_json_btn.setText(tr("trainer.export_json"))
         self.add_mod_btn.setText(tr("trainer.new_mod"))
+        self.adv_tools_sec.set_title(tr("catalog.advanced_tools_title"))
 
         self.save_folder_lbl.setText(tr("saves.folder_label"))
         self.save_dir_edit.setPlaceholderText(tr("saves.folder_placeholder"))
@@ -659,6 +943,7 @@ class GameDetailView(QWidget):
         self.game = g
         self.banner.set_hero(g.hero_path or g.cover_path)
         self.title_lbl.setText(g.title)
+        self.launcher_badge.set_status(g.platform, "purple")
         self.meta_lbl.setText(
             tr(
                 "game_detail.meta_line",
@@ -684,19 +969,22 @@ class GameDetailView(QWidget):
 
     def _on_attach_toggle(self) -> None:
         if self.engine.is_attached:
-            self.engine.detach()
+            self.runtime.detach_and_restore(self.game)
             self.status_toast.emit("info", tr("services.detached_info"))
             return
         if self.game:
             auto = find_process_for_game(self.game)
             if auto:
-                ok, msg = self.engine.attach(auto.pid, auto.name)
+                ok, msg = self.runtime.attach_for_game(self.game, auto.pid, auto.name, require_compatibility=False)
                 self.status_toast.emit("success" if ok else "error", msg)
                 return
         dlg = _ProcessPickerDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected:
             pid, name = dlg.selected
-            ok, msg = self.engine.attach(pid, name)
+            if self.game:
+                ok, msg = self.runtime.attach_for_game(self.game, pid, name, require_compatibility=False)
+            else:
+                ok, msg = self.engine.attach(pid, name)
             self.status_toast.emit("success" if ok else "error", msg)
 
     def _on_attached_changed(self, pid: int, exe: str) -> None:
@@ -716,6 +1004,47 @@ class GameDetailView(QWidget):
             self.status_toast.emit("success" if ok else "error", msg)
 
     # ---------------- TRAINERS LOGIC ----------------
+    def _set_playstyle_filter(self, ps_id: str) -> None:
+        self._active_playstyle = ps_id
+        for k, b in self._ps_btns.items():
+            b.setProperty("active", k == ps_id)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self._refresh_trainers()
+
+    def _open_suggestions(self) -> None:
+        if not self.game:
+            return
+        dlg = _ModSuggestionsDialog(self.db, self.catalog, self.game, parent=self)
+        dlg.mod_added.connect(lambda: (self.engine.reload_active_game(), self._refresh_trainers()))
+        dlg.exec()
+
+    def _toggle_pin_mod(self, mod_id: str) -> None:
+        m = self.db.get_trainer_mod(mod_id)
+        if not m:
+            return
+        m.pinned = not m.pinned
+        self.db.upsert_trainer_mod(m)
+        self.engine.reload_active_game()
+        self._refresh_trainers()
+
+    def _quick_edit_hotkey(self, mod_id: str) -> None:
+        m = self.db.get_trainer_mod(mod_id)
+        if not m:
+            return
+        spec, ok = QInputDialog.getText(
+            self,
+            tr("trainer.hotkey_edit_title"),
+            tr("trainer.hotkey_edit_prompt", name=m.name),
+            text=m.hotkey,
+        )
+        if ok:
+            m.hotkey = spec.strip()
+            self.db.upsert_trainer_mod(m)
+            self.engine.reload_active_game()
+            self._refresh_trainers()
+            self.status_toast.emit("success", tr("trainer.hotkey_updated", name=m.name))
+
     def _refresh_profiles(self) -> None:
         self.profile_combo.clear()
         if not self.game:
@@ -724,8 +1053,180 @@ class GameDetailView(QWidget):
             suffix = " ★" if self.game.auto_apply_profile_id == p.id else ""
             self.profile_combo.addItem(p.name + suffix, p.id)
 
+    def _refresh_catalog_strip(self) -> None:
+        while self.catalog_strip_lay.count():
+            it = self.catalog_strip_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+            elif it.layout():
+                sub = it.layout()
+                while sub.count():
+                    sit = sub.takeAt(0)
+                    if sit.widget():
+                        sit.widget().deleteLater()
+        if not self.game:
+            self.catalog_strip.setVisible(False)
+            return
+
+        self.catalog_strip.setVisible(True)
+        inst = self.compat_engine.inspect_game_installation(self.game)
+        ver_str = inst.file_version or inst.product_version or ""
+        self.version_badge.set_status(
+            tr("compat.version_badge", version=ver_str) if ver_str else tr("compat.version_unknown"),
+            "neutral",
+        )
+        if inst.engine_type and inst.mod_framework:
+            self.framework_badge.set_status(
+                tr("compat.framework_badge", engine=inst.engine_type.capitalize(), framework=inst.mod_framework),
+                "info",
+            )
+            self.framework_badge.setVisible(True)
+        elif inst.engine_type == "unity":
+            self.framework_badge.set_status(tr("compat.engine_badge", engine="Unity"), "info")
+            self.framework_badge.setVisible(True)
+        else:
+            self.framework_badge.setVisible(False)
+
+        matches = self.catalog_mgr.find_trainers_for_game(self.game)
+        installed_map = {ic.trainer_id: ic for ic in self.catalog_mgr.get_installed_for_game(self.game.id)}
+        total_opts = len(self.db.list_trainer_mods(self.game.id))
+        self.mods_count_badge.set_status(tr("compat.mods_count", count=total_opts), "neutral")
+
+        if not matches:
+            self.compat_badge.set_status(tr("compat.unconfirmed"), "neutral")
+            empty_row = QHBoxLayout()
+            msg_box = QVBoxLayout()
+            msg_box.setSpacing(2)
+            t_lbl = QLabel(tr("catalog.no_trainer_title"))
+            t_lbl.setStyleSheet(f"font-weight: 700; color: {TOKENS['text_primary']};")
+            d_lbl = QLabel(tr("catalog.no_trainer_desc"))
+            d_lbl.setObjectName("Aux")
+            d_lbl.setWordWrap(True)
+            msg_box.addWidget(t_lbl)
+            msg_box.addWidget(d_lbl)
+            empty_row.addLayout(msg_box, 1)
+            self.catalog_strip_lay.addLayout(empty_row)
+            return
+
+        hdr_lbl = QLabel(tr("catalog.strip_title"))
+        hdr_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {TOKENS['violet_secondary']}; letter-spacing: 0.6px;")
+        self.catalog_strip_lay.addWidget(hdr_lbl)
+
+        for idx, pkg in enumerate(matches):
+            ic = installed_map.get(pkg.id)
+            compat_res = self.compat_engine.evaluate(
+                self.game,
+                pkg,
+                installation=inst,
+                installed_version=ic.trainer_version if ic else "",
+                persist=True,
+            )
+            if idx == 0:
+                self.compat_badge.set_status(
+                    tr(f"compat.{compat_res.status}"),
+                    _COMPAT_TONE.get(compat_res.status, "neutral"),
+                )
+                self.compat_badge.setToolTip(compat_res.reason)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            info_col = QVBoxLayout()
+            info_col.setSpacing(1)
+            t_row = QHBoxLayout()
+            t_row.setSpacing(6)
+            nm = QLabel(pkg.name)
+            nm.setStyleSheet(f"font-weight: 700; color: {TOKENS['text_primary']};")
+            c_badge = StatusBadge(tr(f"compat.{compat_res.status}"), _COMPAT_TONE.get(compat_res.status, "neutral"))
+            c_badge.setToolTip(compat_res.reason)
+            trust_key = {
+                "official_signed": "catalog.trust_official",
+                "local_signed": "catalog.trust_local_signed",
+                "local_verified": "catalog.trust_local",
+            }.get(pkg.trust_level, "catalog.trust_unverified")
+            t_badge = StatusBadge(tr(trust_key), "purple")
+            t_row.addWidget(nm)
+            t_row.addWidget(c_badge)
+            t_row.addWidget(t_badge)
+            t_row.addStretch(1)
+            sub = QLabel(tr("catalog.creator_ver", creator=pkg.creator, version=pkg.trainer_version))
+            sub.setObjectName("Aux")
+            info_col.addLayout(t_row)
+            info_col.addWidget(sub)
+            row.addLayout(info_col, 1)
+
+            cl_btn = QPushButton(tr("catalog.changelog_btn"))
+            cl_btn.clicked.connect(lambda _=False, p=pkg: self._show_changelog(p))
+            row.addWidget(cl_btn)
+
+            if ic is None:
+                inst_btn = QPushButton(tr("catalog.install_btn"))
+                inst_btn.setObjectName("PrimaryBtn")
+                inst_btn.clicked.connect(lambda _=False, tid=pkg.id, p=pkg: self._install_catalog_trainer(tid, p))
+                row.addWidget(inst_btn)
+            elif ic.trainer_version != pkg.trainer_version:
+                upd_btn = QPushButton(tr("catalog.update_btn", version=pkg.trainer_version))
+                upd_btn.setObjectName("PrimaryBtn")
+                upd_btn.clicked.connect(lambda _=False, tid=pkg.id, p=pkg: self._install_catalog_trainer(tid, p))
+                row.addWidget(upd_btn)
+                rm_btn = QPushButton(tr("catalog.uninstall_btn"))
+                rm_btn.setObjectName("DangerBtn")
+                rm_btn.clicked.connect(lambda _=False, tid=pkg.id, p=pkg: self._uninstall_catalog_trainer(tid, p))
+                row.addWidget(rm_btn)
+            else:
+                rm_btn = QPushButton(tr("catalog.uninstall_btn"))
+                rm_btn.setObjectName("DangerBtn")
+                rm_btn.clicked.connect(lambda _=False, tid=pkg.id, p=pkg: self._uninstall_catalog_trainer(tid, p))
+                row.addWidget(rm_btn)
+
+            self.catalog_strip_lay.addLayout(row)
+
+    def _install_catalog_trainer(self, trainer_id: str, pkg: TrainerPackageDef) -> None:
+        if not self.game:
+            return
+        ok, msg, cnt = self.catalog_mgr.install_trainer(self.game, trainer_id)
+        if ok:
+            self.status_toast.emit("success", tr("catalog.installed_toast", name=pkg.name, version=pkg.trainer_version, count=cnt))
+        else:
+            self.status_toast.emit("error", msg)
+
+    def _uninstall_catalog_trainer(self, trainer_id: str, pkg: TrainerPackageDef) -> None:
+        if not self.game:
+            return
+        ok, msg = self.catalog_mgr.uninstall_trainer(self.game.id, trainer_id)
+        if ok:
+            self.status_toast.emit("info", tr("catalog.uninstalled_toast", name=pkg.name))
+        else:
+            self.status_toast.emit("error", msg)
+
+    def _sync_catalog(self) -> None:
+        self.status_toast.emit("info", tr("catalog.sync_started"))
+        self.catalog_mgr.sync_sources_async()
+
+    def _show_changelog(self, pkg: TrainerPackageDef) -> None:
+        lines = []
+        for entry in pkg.changelog:
+            lines.append(f"v{entry.get('version', '')} ({entry.get('date', '')})\n{entry.get('notes', '')}")
+        body = "\n\n".join(lines) if lines else tr("catalog.changelog_empty")
+        if pkg.startup_notes:
+            body += f"\n\n---\n{pkg.startup_notes}"
+        QMessageBox.information(self, tr("catalog.changelog_title", name=pkg.name), body)
+
+    def _import_creator_package(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("catalog.import_creator_title"), "", tr("trainer.import_json_filter")
+        )
+        if not path:
+            return
+        ok, pkg, msg = self.catalog_mgr.import_trainer_package(Path(path))
+        if ok and pkg:
+            self.status_toast.emit("success", tr("catalog.import_creator_ok", name=pkg.name, version=pkg.trainer_version))
+            self._refresh_trainers()
+        else:
+            self.status_toast.emit("error", tr("catalog.import_creator_err", error=msg))
+
     def _refresh_trainers(self) -> None:
         self._refresh_profiles()
+        self._refresh_catalog_strip()
         self._live_labels.clear()
         while self.mods_layout.count():
             it = self.mods_layout.takeAt(0)
@@ -734,15 +1235,56 @@ class GameDetailView(QWidget):
         if not self.game:
             return
 
-        mods = self.db.list_trainer_mods(self.game.id)
+        self._option_meta = self.catalog_mgr.get_option_meta_map(self.game.id)
+        all_mods = self.db.list_trainer_mods(self.game.id)
+        if self._active_playstyle != "all":
+            mods = [m for m in all_mods if (m.playstyle or "assist").lower() == self._active_playstyle]
+        else:
+            mods = all_mods
+
         if not mods:
-            empty = EmptyState("trainer", tr("game_detail.tab_trainers"), tr("trainer.empty_state"), tr("trainer.new_mod"))
-            empty.action_clicked.connect(self._new_mod)
+            empty = EmptyState("trainer", tr("game_detail.tab_trainers"), tr("trainer.empty_state"), tr("trainer.suggestions_btn"))
+            empty.action_clicked.connect(self._open_suggestions)
             self.mods_layout.addWidget(empty)
             return
 
+        # 1. Pinned section at top ("Fixado")
+        pinned = [m for m in mods if m.pinned]
+        if pinned:
+            p_sec = CollapsibleSection(
+                tr("trainer.section_pinned"),
+                active_count=sum(1 for m in pinned if m.enabled),
+                total_count=len(pinned),
+                expanded=True,
+                accent_color=TOKENS["warning"],
+            )
+            for m in pinned:
+                p_sec.add_widget(self._create_mod_card(m))
+            self.mods_layout.addWidget(p_sec)
+
+        # 2. Collapsible Category sections
+        grouped: dict[str, list[TrainerMod]] = {}
         for m in mods:
-            self.mods_layout.addWidget(self._create_mod_card(m))
+            cat = (m.category or "Player").strip()
+            grouped.setdefault(cat, []).append(m)
+
+        ordered_cats = sorted(
+            grouped.keys(),
+            key=lambda c: (_CATEGORY_ORDER.get(c, 50), c.lower()),
+        )
+        for cat in ordered_cats:
+            items = grouped[cat]
+            sec = CollapsibleSection(
+                _category_display_name(cat),
+                active_count=sum(1 for m in items if m.enabled),
+                total_count=len(items),
+                expanded=True,
+                accent_color=TOKENS["purple_primary"],
+            )
+            for m in items:
+                sec.add_widget(self._create_mod_card(m))
+            self.mods_layout.addWidget(sec)
+
         self.hotkeys_refresh_requested.emit()
         self._refresh_live_values()
 
@@ -750,27 +1292,39 @@ class GameDetailView(QWidget):
         card = QFrame()
         card.setObjectName("CardActive" if m.enabled else "Card")
         outer = QVBoxLayout(card)
-        outer.setContentsMargins(14, 12, 14, 12)
-        outer.setSpacing(8)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(7)
 
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(9)
+
+        # Pin button (★ / ☆)
+        pin_btn = QPushButton("★" if m.pinned else "☆")
+        pin_btn.setFixedSize(26, 26)
+        pin_btn.setToolTip(tr("trainer.pin_tooltip"))
+        pin_btn.setStyleSheet(
+            f"padding: 0; border-radius: 6px; font-size: 14px; background: transparent; border: none; "
+            f"color: {TOKENS['warning'] if m.pinned else TOKENS['text_muted']};"
+        )
+        pin_btn.clicked.connect(lambda _=False, mid=m.id: self._toggle_pin_mod(mid))
+        top.addWidget(pin_btn)
 
         info = QVBoxLayout()
         info.setSpacing(2)
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         name_lbl = QLabel(m.name)
-        name_lbl.setStyleSheet(f"font-weight: 700; font-size: 14px; color: {TOKENS['text_primary']};")
+        name_lbl.setStyleSheet(f"font-weight: 700; font-size: 13px; color: {TOKENS['text_primary']};")
         title_row.addWidget(name_lbl)
-        if m.mod_type in ("toggle_freeze", "precision_slider"):
-            st_badge = StatusBadge(
-                tr("trainer.badge_active") if m.enabled else tr("trainer.badge_inactive"),
-                "success" if m.enabled else "neutral",
-            )
-            title_row.addWidget(st_badge)
+        ps_key = f"trainer.playstyle_{(m.playstyle or 'assist').lower()}"
+        ps_lbl = QLabel(tr(ps_key))
+        ps_lbl.setStyleSheet(
+            f"color: {TOKENS['text_muted']}; font-size: 10px; font-weight: 700; "
+            f"background: {TOKENS['bg_secondary']}; border: 1px solid {TOKENS['border']}; border-radius: 6px; padding: 1px 6px;"
+        )
+        title_row.addWidget(ps_lbl)
         title_row.addStretch(1)
-        meta_lbl = QLabel(f"{m.category}  ·  {m.value_type}  ·  {m.address_expr}")
+        meta_lbl = QLabel(f"{m.value_type}  ·  {m.address_expr}")
         meta_lbl.setObjectName("Mono")
         meta_lbl.setStyleSheet(f"color: {TOKENS['text_muted']}; font-size: 11px;")
         info.addLayout(title_row)
@@ -779,42 +1333,82 @@ class GameDetailView(QWidget):
 
         live_lbl = QLabel(tr("trainer.live_idle"))
         live_lbl.setObjectName("Mono")
-        live_lbl.setStyleSheet(f"color: {TOKENS['neon_highlight']}; padding: 0 8px; font-weight: 600;")
+        live_lbl.setStyleSheet(f"color: {TOKENS['neon_highlight']}; padding: 0 6px; font-weight: 600;")
         self._live_labels[m.id] = live_lbl
         top.addWidget(live_lbl)
 
-        hk_lbl = QLabel(m.hotkey or tr("trainer.no_hotkey"))
-        hk_lbl.setStyleSheet(
-            f"background: {TOKENS['bg_secondary']}; border: 1px solid {TOKENS['border_strong']}; "
-            f"border-radius: 6px; padding: 3px 9px; font-size: 11px; color: {TOKENS['text_secondary']};"
+        opt_meta = self._option_meta.get(m.id)
+        ctrl_type = opt_meta.control_type if opt_meta else (
+            "action" if m.mod_type in ("set_value", "increment") else
+            "numeric" if m.mod_type == "precision_slider" else "toggle"
         )
-        top.addWidget(hk_lbl)
 
-        if m.mod_type in ("set_value", "increment"):
-            btn = QPushButton(f"+{m.step:g}" if m.mod_type == "increment" else tr("trainer.set_btn", value=m.target_value))
+        # Compact Off/On Toggle OR Action button
+        if ctrl_type == "action" or m.mod_type in ("set_value", "increment"):
+            btn_txt = (
+                f"+{m.step:g}" if m.mod_type == "increment"
+                else tr("catalog.control_action_btn", value=m.target_value)
+            )
+            btn = QPushButton(btn_txt)
             btn.setObjectName("Accent2Btn")
-            btn.clicked.connect(lambda _=False, mid=m.id: self._toggle_mod(mid))
+            btn.clicked.connect(lambda _=False, mid=m.id: self._trigger_action(mid))
             top.addWidget(btn)
         else:
-            sw = ToggleSwitch()
+            state_lbl = QLabel(tr("trainer.toggle_on") if m.enabled else tr("trainer.toggle_off"))
+            state_lbl.setFixedWidth(26)
+            state_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            state_lbl.setStyleSheet(
+                f"font-size: 11px; font-weight: 700; color: {TOKENS['success'] if m.enabled else TOKENS['text_muted']};"
+            )
+            sw = ToggleSwitch(width=40, height=22)
             sw.setCheckedSilent(m.enabled)
             sw.setToolTip(tr("trainer.deactivate") if m.enabled else tr("trainer.activate"))
             sw.toggled.connect(lambda checked, mid=m.id: self._toggle_mod(mid, checked))
+            top.addWidget(state_lbl)
             top.addWidget(sw)
 
+        # Right-aligned clickable Hotkey Badge
+        hk_btn = QPushButton(m.hotkey or tr("trainer.no_hotkey"))
+        hk_btn.setFixedHeight(26)
+        hk_btn.setMinimumWidth(68)
+        hk_btn.setToolTip(tr("trainer.hotkey_edit_title"))
+        hk_btn.setStyleSheet(
+            f"background: {TOKENS['bg_secondary']}; border: 1px solid {TOKENS['border_strong']}; "
+            f"border-radius: 6px; padding: 2px 9px; font-family: 'Cascadia Code', monospace; "
+            f"font-size: 11px; color: {TOKENS['neon_highlight'] if m.hotkey else TOKENS['text_muted']};"
+        )
+        hk_btn.clicked.connect(lambda _=False, mid=m.id: self._quick_edit_hotkey(mid))
+        top.addWidget(hk_btn)
+
         edit_btn = QPushButton(tr("common.edit"))
-        edit_btn.setFixedHeight(28)
+        edit_btn.setFixedHeight(26)
+        edit_btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
         edit_btn.clicked.connect(lambda _=False, mod=m: self._edit_mod(mod))
         del_btn = QPushButton("×")
-        del_btn.setFixedSize(28, 28)
+        del_btn.setFixedSize(26, 26)
         del_btn.setObjectName("DangerBtn")
+        del_btn.setStyleSheet("padding: 0;")
         del_btn.setToolTip(tr("common.delete"))
         del_btn.clicked.connect(lambda _=False, mid=m.id: self._delete_mod(mid))
         top.addWidget(edit_btn)
         top.addWidget(del_btn)
         outer.addLayout(top)
 
-        if m.mod_type == "precision_slider":
+        if ctrl_type == "choice" and opt_meta and opt_meta.choices:
+            crow = QHBoxLayout()
+            crow.addWidget(QLabel(tr("catalog.control_choice_label")))
+            combo = QComboBox()
+            for ch in opt_meta.choices:
+                combo.addItem(ch.get("label", ch.get("value", "")), ch.get("value", ""))
+            cur_idx = combo.findData(str(m.target_value))
+            if cur_idx >= 0:
+                combo.setCurrentIndex(cur_idx)
+            combo.currentIndexChanged.connect(
+                lambda _i, mid=m.id, cb=combo: self._set_slider(mid, str(cb.currentData() or "0"))
+            )
+            crow.addWidget(combo, 1)
+            outer.addLayout(crow)
+        elif ctrl_type in ("numeric", "multiplier", "quantity") or m.mod_type == "precision_slider":
             srow = QHBoxLayout()
             scale = 100 if m.value_type in ("float", "double") else 1
             sl = QSlider(Qt.Orientation.Horizontal)
@@ -829,8 +1423,10 @@ class GameDetailView(QWidget):
             spin.setRange(m.min_value, m.max_value)
             spin.setSingleStep(m.step)
             spin.setDecimals(2 if m.value_type in ("float", "double") else 0)
+            if ctrl_type == "multiplier":
+                spin.setSuffix(tr("catalog.control_mult_suffix"))
             spin.setValue(cur_num)
-            spin.setFixedWidth(100)
+            spin.setFixedWidth(112)
 
             sl.valueChanged.connect(lambda v, sp=spin, sc=scale: (sp.blockSignals(True), sp.setValue(v / sc), sp.blockSignals(False)))
             sl.sliderReleased.connect(lambda mid=m.id, s=sl, sc=scale: self._set_slider(mid, s.value() / sc))
@@ -851,11 +1447,29 @@ class GameDetailView(QWidget):
         return card
 
     def _toggle_mod(self, mod_id: str, force: Optional[bool] = None) -> None:
-        ok, msg = self.engine.toggle_mod(mod_id, force)
+        if self.game:
+            m = self.db.get_trainer_mod(mod_id)
+            target = (not m.enabled) if (force is None and m) else bool(force)
+            if target:
+                ok, msg = self.runtime.activate_option(self.game, mod_id)
+            else:
+                ok, msg = self.runtime.deactivate_option(self.game, mod_id, restore_original=True)
+        else:
+            ok, msg = self.engine.toggle_mod(mod_id, force)
         self.status_toast.emit("success" if ok else "warn", msg)
 
-    def _set_slider(self, mod_id: str, val: float) -> None:
-        ok, msg = self.engine.set_precision_value(mod_id, val)
+    def _trigger_action(self, mod_id: str) -> None:
+        if self.game:
+            ok, msg = self.runtime.trigger_action_option(self.game, mod_id)
+        else:
+            ok, msg = self.engine.toggle_mod(mod_id, None)
+        self.status_toast.emit("success" if ok else "warn", msg)
+
+    def _set_slider(self, mod_id: str, val: float | str) -> None:
+        if self.game:
+            ok, msg = self.runtime.set_option_value(self.game, mod_id, val)
+        else:
+            ok, msg = self.engine.set_precision_value(mod_id, val)
         self.status_toast.emit("success" if ok else "info", msg)
 
     def _refresh_live_values(self) -> None:

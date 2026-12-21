@@ -16,7 +16,7 @@ __pycache__/
 .coverage
 
 # Local runtime data & logs
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm

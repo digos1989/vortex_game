@@ -26,14 +26,35 @@ from PySide6.QtWidgets import (
 from ...core.database import Database, new_id
 from ...core.models import Game
 from ...localization import fmt_int, fmt_playtime, tr
+from ...services.catalog_manager import CatalogManager
+from ...services.compatibility import (
+    COMPAT_COMPATIBLE,
+    COMPAT_INCOMPATIBLE,
+    COMPAT_OUTDATED,
+    COMPAT_PARTIAL,
+    COMPAT_UNCONFIRMED,
+    COMPAT_UNDER_REVIEW,
+    COMPAT_UPDATE_AVAILABLE,
+    CompatibilityEngine,
+)
 from ...win32.icons import get_exe_pixmap
 from ..icons import make_icon
 from ..theme import TOKENS
 from ..widgets.ui_kit import EmptyState, PageHeader, StatusBadge
 
 _CARD_W = 204
-_CARD_H = 290
-_COVER_H = 192
+_CARD_H = 312
+_COVER_H = 186
+
+_COMPAT_COLOR = {
+    COMPAT_COMPATIBLE: "success",
+    COMPAT_PARTIAL: "info",
+    COMPAT_UNCONFIRMED: "warning",
+    COMPAT_UPDATE_AVAILABLE: "info",
+    COMPAT_OUTDATED: "warning",
+    COMPAT_INCOMPATIBLE: "error",
+    COMPAT_UNDER_REVIEW: "neutral",
+}
 
 _FILTER_KEYS = (
     ("All", "library.filter_all"),
@@ -94,7 +115,15 @@ class _GameCard(QFrame):
     launched = Signal(str)
     fav_toggled = Signal(str)
 
-    def __init__(self, game: Game, parent=None) -> None:
+    def __init__(
+        self,
+        game: Game,
+        *,
+        compat_status: str = "",
+        mods_count: int = 0,
+        trainers_count: int = 0,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.game = game
         self.setObjectName("Card")
@@ -131,6 +160,17 @@ class _GameCard(QFrame):
         status_lbl.setToolTip(tr("library.status_installed") if installed else tr("library.status_missing"))
         meta_row.addWidget(status_lbl)
         lay.addLayout(meta_row)
+
+        info_row = QHBoxLayout()
+        info_row.setContentsMargins(10, 0, 10, 0)
+        info_row.setSpacing(6)
+        cnt_lbl = QLabel(tr("library.card_counts", mods=mods_count, trainers=trainers_count))
+        cnt_lbl.setObjectName("Aux")
+        info_row.addWidget(cnt_lbl, 1)
+        if compat_status:
+            c_badge = StatusBadge(tr(f"compat.{compat_status}"), _COMPAT_COLOR.get(compat_status, "neutral"))
+            info_row.addWidget(c_badge)
+        lay.addLayout(info_row)
 
         bottom = QHBoxLayout()
         bottom.setContentsMargins(10, 2, 10, 0)
@@ -262,9 +302,17 @@ class LibraryView(QWidget):
     scan_requested = Signal()
     status_toast = Signal(str, str)
 
-    def __init__(self, db: Database, parent=None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        catalog_mgr: CatalogManager | None = None,
+        compat_engine: CompatibilityEngine | None = None,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.db = db
+        self.catalog_mgr = catalog_mgr
+        self.compat_engine = compat_engine
         self._filter = "All"
         self._games: List[Game] = []
 
@@ -410,7 +458,21 @@ class LibraryView(QWidget):
         avail_w = max(420, self.scroll.viewport().width() or 920)
         cols = max(1, avail_w // (_CARD_W + 16))
         for idx, g in enumerate(games):
-            card = _GameCard(g)
+            mods_cnt = len(self.db.list_local_mods(g.id))
+            trainers_cnt = 0
+            compat_st = ""
+            if self.catalog_mgr:
+                matched = self.catalog_mgr.find_trainers_for_game(g)
+                trainers_cnt = len(matched)
+                if matched:
+                    rec = self.db.get_compatibility_record(g.id, matched[0].id)
+                    compat_st = rec.status if rec else "unconfirmed"
+            card = _GameCard(
+                g,
+                compat_status=compat_st,
+                mods_count=mods_cnt,
+                trainers_count=trainers_cnt,
+            )
             card.opened.connect(self.game_selected.emit)
             card.launched.connect(self.game_launch_requested.emit)
             card.fav_toggled.connect(self._toggle_fav)

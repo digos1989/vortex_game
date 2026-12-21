@@ -1,0 +1,653 @@
+{
+  "catalog_version": "2.0.0",
+  "updated_at": "2026-12-21",
+  "trainers": [
+    {
+      "id": "vortex_sandbox_official",
+      "schema_version": "2.0",
+      "game_title": "VORTEX Sandbox Target",
+      "game_match": {
+        "steam_appid": "",
+        "exe_names": [
+          "vortex_sandbox.exe",
+          "python.exe"
+        ],
+        "title_aliases": [
+          "VORTEX Sandbox",
+          "Sandbox Target"
+        ]
+      },
+      "name": "VORTEX Official Sandbox Verification Pack",
+      "creator": "VORTEX Core Team",
+      "trainer_version": "2.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Custom",
+        "Steam",
+        "Epic",
+        "GOG",
+        "Ubisoft"
+      ],
+      "compatible_versions": [
+        "*"
+      ],
+      "compatible_hashes": [],
+      "requirements": [
+        "Single-player / local test process only"
+      ],
+      "startup_notes": "Used to verify all 6 dynamic control types and safe restore logic.",
+      "shutdown_notes": "Original values are restored automatically when deactivated or detached.",
+      "changelog": [
+        {
+          "version": "2.0.0",
+          "date": "2026-12-21",
+          "notes": "Added choice, multiplier, quantity and action control definitions."
+        }
+      ],
+      "options": [
+        {
+          "id": "sb_health_lock",
+          "name": "Freeze Health",
+          "description": "Locks test health value in memory.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 9999,
+          "step": 1,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "sb_stamina_val",
+          "name": "Target Stamina",
+          "description": "Sets a precise numeric stamina level.",
+          "category": "Player",
+          "playstyle": "easier",
+          "control_type": "numeric",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 500,
+          "step": 5,
+          "hotkey": "",
+          "pinned": false
+        },
+        {
+          "id": "sb_xp_mult",
+          "name": "XP Multiplier",
+          "description": "Scales experience gain rate.",
+          "category": "Stats",
+          "playstyle": "easier",
+          "control_type": "multiplier",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "2.0",
+          "min_value": 0.5,
+          "max_value": 16.0,
+          "step": 0.5,
+          "hotkey": "",
+          "pinned": true
+        },
+        {
+          "id": "sb_credits_qty",
+          "name": "Credits Amount",
+          "description": "Defines desired currency quantity.",
+          "category": "Inventory",
+          "playstyle": "sandbox",
+          "control_type": "quantity",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "5000",
+          "min_value": 0,
+          "max_value": 999999,
+          "step": 500,
+          "hotkey": "",
+          "pinned": false
+        },
+        {
+          "id": "sb_weather_mode",
+          "name": "Difficulty Preset",
+          "description": "Selects an environment preset value.",
+          "category": "Teleport",
+          "playstyle": "sandbox",
+          "control_type": "choice",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "1",
+          "min_value": 0,
+          "max_value": 3,
+          "step": 1,
+          "choices": [
+            {
+              "label": "Story (0)",
+              "value": "0"
+            },
+            {
+              "label": "Standard (1)",
+              "value": "1"
+            },
+            {
+              "label": "Challenge (2)",
+              "value": "2"
+            },
+            {
+              "label": "Sandbox (3)",
+              "value": "3"
+            }
+          ],
+          "hotkey": "",
+          "pinned": false
+        },
+        {
+          "id": "sb_apply_refill",
+          "name": "Instant Refill",
+          "description": "One-shot write to restore target value.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "action",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 100,
+          "step": 1,
+          "hotkey": "Num2",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "ae79596e4526ab75d40e21d07bb1f071a8c606c17fd6ee5159dbceb799505c55"
+    },
+    {
+      "id": "aco_singleplayer_pack",
+      "schema_version": "2.0",
+      "game_title": "Assassin's Creed Odyssey",
+      "game_match": {
+        "steam_appid": "812140",
+        "ubisoft_id": "5059",
+        "exe_names": [
+          "ACOdyssey.exe"
+        ],
+        "title_aliases": [
+          "Assassins Creed Odyssey"
+        ]
+      },
+      "name": "Assassin's Creed Odyssey — Story Pack",
+      "creator": "VORTEX Catalog",
+      "trainer_version": "1.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Steam",
+        "Ubisoft",
+        "Epic"
+      ],
+      "compatible_versions": [],
+      "compatible_hashes": [],
+      "requirements": [
+        "Offline single-player story mode",
+        "Configure verified pointer addresses before activation"
+      ],
+      "startup_notes": "Compatibility is marked unconfirmed until an exact tested executable hash/version is registered.",
+      "shutdown_notes": "All modified values are reverted when deactivated.",
+      "changelog": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-21",
+          "notes": "Initial structured catalog definition (unconfirmed build)."
+        }
+      ],
+      "options": [
+        {
+          "id": "aco_health",
+          "name": "Infinite Health",
+          "description": "Freeze player health value in single-player exploration.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 10000,
+          "step": 10,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "aco_adrenaline",
+          "name": "Full Adrenaline",
+          "description": "Keep adrenaline segments topped up.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 100,
+          "step": 5,
+          "hotkey": "Num2",
+          "pinned": false
+        },
+        {
+          "id": "aco_drachmae",
+          "name": "Drachmae Quantity",
+          "description": "Set drachmae currency amount.",
+          "category": "Inventory",
+          "playstyle": "sandbox",
+          "control_type": "quantity",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "50000",
+          "min_value": 0,
+          "max_value": 9999999,
+          "step": 1000,
+          "hotkey": "Num3",
+          "pinned": false
+        },
+        {
+          "id": "aco_xp_mult",
+          "name": "XP Multiplier",
+          "description": "Adjust single-player XP gain multiplier.",
+          "category": "Stats",
+          "playstyle": "easier",
+          "control_type": "multiplier",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "2.0",
+          "min_value": 1.0,
+          "max_value": 10.0,
+          "step": 0.5,
+          "hotkey": "",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "0df2d0f7ac1c94044576117cc2961e3b291aa48597c9badecba9f68d44dcb2f0"
+    },
+    {
+      "id": "rdr2_story_pack",
+      "schema_version": "2.0",
+      "game_title": "Red Dead Redemption 2",
+      "game_match": {
+        "steam_appid": "1174180",
+        "exe_names": [
+          "RDR2.exe"
+        ],
+        "title_aliases": [
+          "RDR2",
+          "Red Dead Redemption II"
+        ]
+      },
+      "name": "Red Dead Redemption 2 — Story Pack",
+      "creator": "VORTEX Catalog",
+      "trainer_version": "1.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Steam",
+        "Epic",
+        "Custom"
+      ],
+      "compatible_versions": [],
+      "compatible_hashes": [],
+      "requirements": [
+        "Story Mode (offline) only — never use online"
+      ],
+      "startup_notes": "Compatibility is marked unconfirmed until an exact tested executable hash/version is registered.",
+      "shutdown_notes": "All modified values are reverted when deactivated.",
+      "changelog": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-21",
+          "notes": "Initial structured catalog definition (unconfirmed build)."
+        }
+      ],
+      "options": [
+        {
+          "id": "rdr2_health",
+          "name": "Health Core Lock",
+          "description": "Maintain player health core in Story Mode.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 100,
+          "step": 1,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "rdr2_deadeye",
+          "name": "Infinite Dead Eye",
+          "description": "Freeze Dead Eye meter during Story Mode.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 100,
+          "step": 1,
+          "hotkey": "Num2",
+          "pinned": true
+        },
+        {
+          "id": "rdr2_horse_stamina",
+          "name": "Horse Stamina",
+          "description": "Keep mount stamina filled.",
+          "category": "Vehicles",
+          "playstyle": "easier",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "100",
+          "min_value": 0,
+          "max_value": 100,
+          "step": 1,
+          "hotkey": "Num3",
+          "pinned": false
+        },
+        {
+          "id": "rdr2_money",
+          "name": "Cash Amount",
+          "description": "Set Story Mode cash quantity.",
+          "category": "Inventory",
+          "playstyle": "sandbox",
+          "control_type": "quantity",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "5000",
+          "min_value": 0,
+          "max_value": 999999,
+          "step": 250,
+          "hotkey": "",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "94fd1ba60cc522e62ccc763008d61ada558b90eb7798b7edca8408a835ee9335"
+    },
+    {
+      "id": "cyberpunk2077_pack",
+      "schema_version": "2.0",
+      "game_title": "Cyberpunk 2077",
+      "game_match": {
+        "steam_appid": "1091500",
+        "gog_id": "1423049311",
+        "exe_names": [
+          "Cyberpunk2077.exe"
+        ],
+        "title_aliases": [
+          "CP2077"
+        ]
+      },
+      "name": "Cyberpunk 2077 — Single-Player Pack",
+      "creator": "VORTEX Catalog",
+      "trainer_version": "1.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Steam",
+        "GOG",
+        "Epic"
+      ],
+      "compatible_versions": [],
+      "compatible_hashes": [],
+      "requirements": [
+        "Single-player only"
+      ],
+      "startup_notes": "Unconfirmed until exact executable build hash/version is validated.",
+      "shutdown_notes": "Restores modified values when deactivated.",
+      "changelog": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-21",
+          "notes": "Initial catalog definition."
+        }
+      ],
+      "options": [
+        {
+          "id": "cp_health",
+          "name": "God Mode",
+          "description": "Locks player health.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "1000",
+          "min_value": 1,
+          "max_value": 10000,
+          "step": 10,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "cp_eddies",
+          "name": "Eurodollars",
+          "description": "Adjust Eurodollars amount.",
+          "category": "Inventory",
+          "playstyle": "sandbox",
+          "control_type": "quantity",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "50000",
+          "min_value": 0,
+          "max_value": 9999999,
+          "step": 5000,
+          "hotkey": "",
+          "pinned": false
+        },
+        {
+          "id": "cp_ram",
+          "name": "Cyberdeck RAM",
+          "description": "Set available RAM units.",
+          "category": "Stats",
+          "playstyle": "easier",
+          "control_type": "numeric",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "32",
+          "min_value": 1,
+          "max_value": 100,
+          "step": 1,
+          "hotkey": "",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "b2fe8968efd752c8495a70aaca77b944af0c02ae0585bcb08eefd9b6dff6571e"
+    },
+    {
+      "id": "eldenring_offline_pack",
+      "schema_version": "2.0",
+      "game_title": "ELDEN RING",
+      "game_match": {
+        "steam_appid": "1245620",
+        "exe_names": [
+          "eldenring.exe"
+        ],
+        "title_aliases": [
+          "Elden Ring"
+        ]
+      },
+      "name": "ELDEN RING — Offline Mode Pack",
+      "creator": "VORTEX Catalog",
+      "trainer_version": "1.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Steam"
+      ],
+      "compatible_versions": [],
+      "compatible_hashes": [],
+      "requirements": [
+        "Strictly offline single-player mode without anti-cheat active"
+      ],
+      "startup_notes": "Unconfirmed until exact offline build hash/version is verified.",
+      "shutdown_notes": "Restores original values on detach.",
+      "changelog": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-21",
+          "notes": "Initial offline catalog entry."
+        }
+      ],
+      "options": [
+        {
+          "id": "er_hp",
+          "name": "Infinite HP",
+          "description": "Locks HP in offline mode.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "2000",
+          "min_value": 1,
+          "max_value": 9999,
+          "step": 50,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "er_fp",
+          "name": "Infinite FP",
+          "description": "Locks FP in offline mode.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "500",
+          "min_value": 1,
+          "max_value": 2000,
+          "step": 25,
+          "hotkey": "Num2",
+          "pinned": false
+        },
+        {
+          "id": "er_runes",
+          "name": "Rune Multiplier",
+          "description": "Scale runes gained from defeated enemies.",
+          "category": "Stats",
+          "playstyle": "easier",
+          "control_type": "multiplier",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "2.0",
+          "min_value": 1.0,
+          "max_value": 10.0,
+          "step": 0.5,
+          "hotkey": "",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "6c6fb10fb785c846687ad3062ada83f33197ab12b6b8df2660784623ef7a1da1"
+    },
+    {
+      "id": "hollowknight_pack",
+      "schema_version": "2.0",
+      "game_title": "Hollow Knight",
+      "game_match": {
+        "steam_appid": "367520",
+        "gog_id": "1308320804",
+        "exe_names": [
+          "hollow_knight.exe"
+        ],
+        "title_aliases": [
+          "Hollow Knight"
+        ]
+      },
+      "name": "Hollow Knight — Single-Player Pack",
+      "creator": "VORTEX Catalog",
+      "trainer_version": "1.0.0",
+      "updated_at": "2026-12-21",
+      "platforms": [
+        "Steam",
+        "GOG",
+        "Epic"
+      ],
+      "compatible_versions": [],
+      "compatible_hashes": [],
+      "requirements": [
+        "Single-player Unity game (optional BepInEx/MelonLoader mod support)"
+      ],
+      "startup_notes": "Unconfirmed until exact executable build hash/version is verified.",
+      "shutdown_notes": "Restores original values on detach.",
+      "changelog": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-21",
+          "notes": "Initial catalog definition."
+        }
+      ],
+      "options": [
+        {
+          "id": "hk_masks",
+          "name": "Infinite Health Masks",
+          "description": "Keep masks full during exploration.",
+          "category": "Player",
+          "playstyle": "assist",
+          "control_type": "toggle",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "9",
+          "min_value": 1,
+          "max_value": 20,
+          "step": 1,
+          "hotkey": "Num1",
+          "pinned": true
+        },
+        {
+          "id": "hk_geo",
+          "name": "Geo Amount",
+          "description": "Set carried Geo currency.",
+          "category": "Inventory",
+          "playstyle": "sandbox",
+          "control_type": "quantity",
+          "value_type": "int32",
+          "address_expr": "0x0",
+          "target_value": "5000",
+          "min_value": 0,
+          "max_value": 999999,
+          "step": 500,
+          "hotkey": "",
+          "pinned": false
+        },
+        {
+          "id": "hk_speed",
+          "name": "Movement Multiplier",
+          "description": "Scale movement speed multiplier.",
+          "category": "Stats",
+          "playstyle": "sandbox",
+          "control_type": "multiplier",
+          "value_type": "float",
+          "address_expr": "0x0",
+          "target_value": "1.5",
+          "min_value": 0.5,
+          "max_value": 4.0,
+          "step": 0.25,
+          "hotkey": "",
+          "pinned": false
+        }
+      ],
+      "deprecated": false,
+      "deprecation_reason": "",
+      "integrity_sha256": "37e69392cf563236e4a81f97adf416dd724f3007f1b50e76d72ec79ff25b1514"
+    }
+  ]
+}

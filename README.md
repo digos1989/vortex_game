@@ -10,7 +10,9 @@
 - **Multilíngue (i18n) Sem Reiniciar:** Suporte completo a **Português (Brasil) `pt-BR`** e **English (United States) `en-US`**, detecção automática do idioma do Windows, troca instantânea em *Configurações → Geral → Idioma* e formatação regional de números/datas/tamanhos. Consulte [src/vortex/localization/README.md](src/vortex/localization/README.md).
 - **Módulos Completos:**
   - **Biblioteca:** Detecção automática Steam, Epic Games, GOG, Ubisoft e pastas personalizadas, capas offline, pesquisa, filtros, ordenação e favoritos.
-  - **Trainers & Precision Mods:** `toggle_freeze`, `precision_slider`, `set_value`, `increment`, ponteiros multinível, perfis com auto-aplicar, importação `.CT` e `.vortex-trainer.json`.
+  - **Plataforma Automática de Trainers (v2):** Catálogo local offline (`official_catalog.json`) + sincronização opcional em segundo plano, correspondência multifator, instalação/atualização/remoção em 1 clique, validação SHA-256 + assinaturas digitais **Ed25519 (RFC 8032)**, motor honesto de compatibilidade (7 estados incluindo `partial`), controles dinâmicos (`toggle`, `numeric`, `multiplier`, `quantity`, `choice`, `action`) e restauração segura de valores originais.
+  - **VORTEX Engineering Studio:** Análise estática PE (`pefile`), detecção multi-engine (`Unity Mono/IL2CPP`, `Unreal`, `Godot`, `RPG Maker`, `RAGE`, `Anvil`, `Source`) e frameworks (`BepInEx`, `MelonLoader`, `UE4SS`, `ScriptHook`, `REFramework`), inspeção segura de arquivos, descoberta com evidências, pesquisa de memória com validação *write-verify-restore*, gerador de mods reversíveis (`ModGenerator`), gerador de trainers assinados (`TrainerGenerator`), auditoria somente leitura de importações (`ContentImportInspector`) e gestão de chaves Ed25519.
+  - **Ferramentas Avançadas / Criadores:** Importação de pacotes `vortex-trainer-pkg-v2`, `.CT` e `.vortex-trainer.json`, perfis com auto-aplicar e `mod_suggestions.json`.
   - **Scanner de Memória:** `exact`, `range`, `changed`, `unchanged`, `increased`, `decreased` e **AoB (`??`)**, edição por duplo clique e adição direta ao trainer.
   - **Gerenciador de Saves:** Snapshots ZIP manuais, diálogo de confirmação e backup automático pré-restauração.
   - **Gerenciador de Mods Locais:** Deploy de `.zip`/pastas, detecção automática de conflitos de sobreposição, backup de arquivos originais e *rollback* limpo.
@@ -44,4 +46,9 @@ Saída: `dist\Vortex\Vortex.exe`.
 ## Documentação
 
 - [docs/01_VISAO_GERAL_VORTEX.md](docs/01_VISAO_GERAL_VORTEX.md) — Visão geral do produto, Design System Dark Fusion, módulos e decisões técnicas.
-- [docs/02_ARQUITETURA_E_REQUISITOS.md](docs/02_ARQUITETURA_E_REQUISITOS.md) — Arquitetura modular, esquema SQLite, contratos Win32 e empacotamento.
+- [docs/02_ARQUITETURA_E_REQUISITOS.md](docs/02_ARQUITETURA_E_REQUISITOS.md) — Arquitetura modular, diagrama final, esquema SQLite (21 tabelas), contratos Win32 e empacotamento.
+- [docs/03_ESPECIFICACAO_TRAINERS.md](docs/03_ESPECIFICACAO_TRAINERS.md) — Especificação técnica para criadores de pacotes de trainer (`vortex-trainer-pkg-v2`).
+- [docs/04_AUDITORIA_ENGENHARIA.md](docs/04_AUDITORIA_ENGENHARIA.md) — Inventário técnico do ambiente, ferramentas, estrutura dos jogos e estratégia Ed25519.
+- [docs/05_ADVANCED_ENGINEERING_AUDIT.md](docs/05_ADVANCED_ENGINEERING_AUDIT.md) — Diagnóstico avançado de código, criptografia e prioridades técnicas.
+- [docs/06_REAL_WORLD_VALIDATION.md](docs/06_REAL_WORLD_VALIDATION.md) — Validação real (RDR2, ACO e laboratório controlado) com hashes SHA-256 e provas de rollback.
+- [docs/07_SECURITY_AUDIT.md](docs/07_SECURITY_AUDIT.md) — Matriz de auditoria de segurança (15 vetores auditados e mitigados).

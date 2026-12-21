@@ -147,6 +147,11 @@ def make_pixmap(name: str, color: str = "#B4ADBF", size: int = 18) -> QPixmap:
         p.drawEllipse(QPointF(10.5, 10.5), 6.5, 6.5)
         p.drawLine(QPointF(15.4, 15.4), QPointF(20.5, 20.5))
         p.drawLine(QPointF(7.6, 10.5), QPointF(13.4, 10.5))
+    elif name == "studio":
+        p.drawRoundedRect(QRectF(3, 4.5, 18, 15), 2.5, 2.5)
+        p.drawLine(QPointF(7, 9.5), QPointF(10.5, 12))
+        p.drawLine(QPointF(10.5, 12), QPointF(7, 14.5))
+        p.drawLine(QPointF(12.5, 14.5), QPointF(17, 14.5))
     elif name == "fit":
         p.drawLine(QPointF(3.5, 9), QPointF(3.5, 3.5))
         p.drawLine(QPointF(3.5, 3.5), QPointF(9, 3.5))

@@ -273,6 +273,8 @@ class TrainerEngine(QObject):
                     "step": m.step,
                     "hotkey": m.hotkey,
                     "description": m.description,
+                    "playstyle": m.playstyle,
+                    "pinned": m.pinned,
                 }
                 for m in mods
             ],
@@ -301,6 +303,8 @@ class TrainerEngine(QObject):
                 hotkey=str(item.get("hotkey", "")),
                 enabled=False,
                 description=str(item.get("description", "")),
+                playstyle=str(item.get("playstyle", "assist")),
+                pinned=bool(item.get("pinned", False)),
             )
             self.db.upsert_trainer_mod(mod)
             count += 1

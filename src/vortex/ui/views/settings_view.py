@@ -15,12 +15,16 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QPlainTextEdit,
     QPushButton,
     QSlider,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -31,6 +35,7 @@ from ...core.database import Database
 from ...core.logger import add_log_listener, get_log_dir, get_recent_logs
 from ...core.safety import SafetyGuard
 from ...localization import get_language_manager, tr
+from ...services.catalog_manager import CatalogManager
 from ..widgets.hotkey_edit import HotkeyEdit
 from ..widgets.ui_kit import PageHeader
 
@@ -49,11 +54,19 @@ class SettingsView(QWidget):
     sandbox_launched = Signal(int, str)
     status_toast = Signal(str, str)
 
-    def __init__(self, config: AppConfig, db: Database, parent=None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: Database,
+        catalog_mgr: Optional[CatalogManager] = None,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.config = config
         self.db = db
+        self.catalog_mgr = catalog_mgr or CatalogManager(db, parent=self)
         self._sandbox_proc: Optional[subprocess.Popen] = None
+        self.catalog_mgr.sync_finished.connect(self._on_catalog_sync_done)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 16)
@@ -254,6 +267,55 @@ class SettingsView(QWidget):
         fl.addRow(self.custom_dirs_lbl, dirs_box)
 
         lay.addWidget(card)
+
+        # Catalog Sources & Sync Panel
+        cat_card = QFrame()
+        cat_card.setObjectName("Card")
+        cl = QVBoxLayout(cat_card)
+        cl.setContentsMargins(20, 16, 20, 16)
+        cl.setSpacing(10)
+
+        self.cat_title_lbl = QLabel()
+        self.cat_title_lbl.setObjectName("SectionTitle")
+        self.cat_hint_lbl = QLabel()
+        self.cat_hint_lbl.setObjectName("Aux")
+        self.cat_hint_lbl.setWordWrap(True)
+        cl.addWidget(self.cat_title_lbl)
+        cl.addWidget(self.cat_hint_lbl)
+
+        self.sources_table = QTableWidget(0, 4)
+        self.sources_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.sources_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.sources_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.sources_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.sources_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.sources_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.sources_table.setMaximumHeight(140)
+        cl.addWidget(self.sources_table)
+
+        add_row = QHBoxLayout()
+        self.src_name_edit = QLineEdit()
+        self.src_type_combo = QComboBox()
+        self.src_type_combo.addItem("", "local_file")
+        self.src_type_combo.addItem("", "remote_url")
+        self.src_loc_edit = QLineEdit()
+        self.add_src_btn = QPushButton()
+        self.add_src_btn.clicked.connect(self._add_catalog_source)
+        self.rm_src_btn = QPushButton()
+        self.rm_src_btn.setObjectName("DangerBtn")
+        self.rm_src_btn.clicked.connect(self._remove_catalog_source)
+        self.sync_src_btn = QPushButton()
+        self.sync_src_btn.setObjectName("PrimaryBtn")
+        self.sync_src_btn.clicked.connect(self._sync_catalog_sources)
+        add_row.addWidget(self.src_name_edit, 1)
+        add_row.addWidget(self.src_type_combo)
+        add_row.addWidget(self.src_loc_edit, 2)
+        add_row.addWidget(self.add_src_btn)
+        add_row.addWidget(self.rm_src_btn)
+        add_row.addWidget(self.sync_src_btn)
+        cl.addLayout(add_row)
+
+        lay.addWidget(cat_card)
         lay.addStretch(1)
         return w
 
@@ -380,6 +442,23 @@ class SettingsView(QWidget):
         self.add_d_btn.setText(tr("settings.add_folder"))
         self.rm_d_btn.setText(tr("settings.remove_selected"))
 
+        self.cat_title_lbl.setText(tr("catalog.sources_title"))
+        self.cat_hint_lbl.setText(tr("catalog.sources_hint"))
+        self.src_name_edit.setPlaceholderText(tr("catalog.source_name_ph"))
+        self.src_loc_edit.setPlaceholderText(tr("catalog.source_loc_ph"))
+        self.src_type_combo.setItemText(0, tr("catalog.source_type_local"))
+        self.src_type_combo.setItemText(1, tr("catalog.source_type_remote"))
+        self.add_src_btn.setText(tr("catalog.add_source_btn"))
+        self.rm_src_btn.setText(tr("catalog.remove_source_btn"))
+        self.sync_src_btn.setText(tr("catalog.sync_now_btn"))
+        self.sources_table.setHorizontalHeaderLabels([
+            tr("catalog.source_col_name"),
+            tr("catalog.source_col_type"),
+            tr("catalog.source_col_status"),
+            tr("catalog.source_col_loc"),
+        ])
+        self._refresh_catalog_sources()
+
         self.backup_title.setText(tr("settings.backup_title"))
         self.backup_desc.setText(tr("settings.backup_desc"))
         self.exp_btn.setText(tr("settings.export_db"))
@@ -417,6 +496,47 @@ class SettingsView(QWidget):
         row = self.custom_dirs_list.currentRow()
         if row >= 0:
             self.custom_dirs_list.takeItem(row)
+
+    def _refresh_catalog_sources(self) -> None:
+        sources = self.catalog_mgr.list_sources()
+        self.sources_table.setRowCount(len(sources))
+        for r, s in enumerate(sources):
+            it = QTableWidgetItem(s.name)
+            it.setData(Qt.ItemDataRole.UserRole, s.id)
+            self.sources_table.setItem(r, 0, it)
+            self.sources_table.setItem(r, 1, QTableWidgetItem(s.source_type))
+            self.sources_table.setItem(r, 2, QTableWidgetItem(s.last_status or "—"))
+            self.sources_table.setItem(r, 3, QTableWidgetItem(s.location))
+
+    def _add_catalog_source(self) -> None:
+        loc = self.src_loc_edit.text().strip()
+        stype = str(self.src_type_combo.currentData() or "local_file")
+        if not loc:
+            return
+        name = self.src_name_edit.text().strip() or (Path(loc).stem if stype == "local_file" else loc)
+        self.catalog_mgr.add_source(name, stype, loc)
+        self.src_name_edit.clear()
+        self.src_loc_edit.clear()
+        self._refresh_catalog_sources()
+        self.status_toast.emit("success", tr("catalog.source_added_toast", name=name))
+
+    def _remove_catalog_source(self) -> None:
+        row = self.sources_table.currentRow()
+        if row < 0:
+            return
+        sid = str(self.sources_table.item(row, 0).data(Qt.ItemDataRole.UserRole) or "")
+        if not self.catalog_mgr.remove_source(sid):
+            self.status_toast.emit("warning", tr("catalog.source_bundled_locked"))
+            return
+        self._refresh_catalog_sources()
+
+    def _sync_catalog_sources(self) -> None:
+        self.status_toast.emit("info", tr("catalog.sync_started"))
+        self.catalog_mgr.sync_sources_async()
+
+    def _on_catalog_sync_done(self, ok: bool, msg: str) -> None:
+        self._refresh_catalog_sources()
+        self.status_toast.emit("success" if ok else "warning", tr("catalog.sync_done", msg=msg))
 
     def _save(self) -> None:
         self.config.language = str(self.lang_combo.currentData() or self.config.language or "en_US")

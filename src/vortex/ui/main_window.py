@@ -17,16 +17,29 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..core.config import AppConfig, get_resource_path
+from ..core.crypto import TrustKeyStore
 from ..core.database import Database
 from ..core.logger import get_logger
 from ..core.models import TelemetrySample
 from ..localization import get_language_manager, tr
+from ..services.catalog_manager import CatalogManager
+from ..services.compatibility import CompatibilityEngine
 from ..services.game_scanner import scan_and_merge_library
 from ..services.lan_remote import LanRemoteServer
 from ..services.mod_manager import ModManager
 from ..services.save_manager import SaveManager
 from ..services.telemetry import TelemetryService
 from ..services.trainer_engine import TrainerEngine
+from ..services.trainer_runtime import TrainerRuntimeController
+from ..studio import (
+    ContentImportInspector,
+    GameAnalyzer,
+    GameFileAnalyzer,
+    MemoryResearchService,
+    ModDiscoveryService,
+    ModGenerator,
+    TrainerGenerator,
+)
 from ..win32.hotkeys import GlobalHotkeyManager
 from ..win32.process import find_process_for_game, launch_game
 from .icons import make_icon
@@ -39,6 +52,7 @@ from .views.library_view import LibraryView
 from .views.monitor_view import MonitorView
 from .views.remote_view import RemoteView
 from .views.settings_view import SettingsView
+from .views.studio_view import StudioView
 from .widgets.toast import ToastBanner
 from .widgets.ui_kit import StatusBadge
 
@@ -50,6 +64,7 @@ _NAV_MAIN = (
     ("game", "nav.game", "game"),
 )
 _NAV_SYS = (
+    ("studio", "nav.studio", "studio"),
     ("monitor", "nav.monitor", "monitor"),
     ("remote", "nav.remote", "remote"),
     ("settings", "nav.settings", "settings"),
@@ -71,10 +86,21 @@ class MainWindow(QMainWindow):
         self.resize(1300, 810)
         self.setMinimumSize(1020, 660)
 
-        # Services (100% preserved)
+        # Services (100% preserved + Automatic Trainer Platform + Engineering Studio)
         self.engine = TrainerEngine(self.db, freeze_interval_ms=config.freeze_interval_ms, parent=self)
+        self.keystore = TrustKeyStore(self.db)
+        self.compat_engine = CompatibilityEngine(self.db)
+        self.catalog_mgr = CatalogManager(self.db, keystore=self.keystore, parent=self)
+        self.runtime = TrainerRuntimeController(self.db, self.engine, self.compat_engine, self.catalog_mgr, parent=self)
         self.save_mgr = SaveManager(self.db)
         self.mod_mgr = ModManager(self.db)
+        self.game_analyzer = GameAnalyzer(self.db)
+        self.file_analyzer = GameFileAnalyzer(self.db)
+        self.discovery_svc = ModDiscoveryService()
+        self.research_svc = MemoryResearchService(self.db)
+        self.mod_gen = ModGenerator(self.db, self.mod_mgr)
+        self.trainer_gen = TrainerGenerator(self.db, self.catalog_mgr, self.keystore)
+        self.importer = ContentImportInspector(self.db, keystore=self.keystore)
         self.telemetry = TelemetryService(self.db, refresh_ms=config.telemetry_refresh_ms, parent=self)
         self.remote = LanRemoteServer(self.engine, parent=self)
         self.hotkeys = GlobalHotkeyManager(parent=self)
@@ -174,11 +200,33 @@ class MainWindow(QMainWindow):
         # Content stack
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView(self.db, self.mod_mgr)
-        self.library_view = LibraryView(self.db)
-        self.game_view = GameDetailView(self.db, self.engine, self.save_mgr, self.mod_mgr)
+        self.library_view = LibraryView(self.db, catalog_mgr=self.catalog_mgr, compat_engine=self.compat_engine)
+        self.game_view = GameDetailView(
+            self.db,
+            self.engine,
+            self.save_mgr,
+            self.mod_mgr,
+            catalog_mgr=self.catalog_mgr,
+            compat_engine=self.compat_engine,
+            runtime=self.runtime,
+        )
+        self.studio_view = StudioView(
+            self.db,
+            self.engine,
+            self.mod_mgr,
+            self.catalog_mgr,
+            self.keystore,
+            self.game_analyzer,
+            self.file_analyzer,
+            self.discovery_svc,
+            self.research_svc,
+            self.mod_gen,
+            self.trainer_gen,
+            self.importer,
+        )
         self.monitor_view = MonitorView()
         self.remote_view = RemoteView(self.config, self.remote)
-        self.settings_view = SettingsView(self.config, self.db)
+        self.settings_view = SettingsView(self.config, self.db, catalog_mgr=self.catalog_mgr)
 
         self.stack.addWidget(self.dashboard_view)  # 0
         self.stack.addWidget(self.library_view)    # 1
@@ -186,6 +234,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.monitor_view)    # 3
         self.stack.addWidget(self.remote_view)     # 4
         self.stack.addWidget(self.settings_view)   # 5
+        self.stack.addWidget(self.studio_view)     # 6
         shell.addWidget(self.stack, 1)
 
         self.toast = ToastBanner(self)
@@ -217,6 +266,8 @@ class MainWindow(QMainWindow):
 
         self.monitor_view.attach_requested.connect(self._attach_from_monitor)
         self.monitor_view.status_toast.connect(self.toast.show_message)
+
+        self.studio_view.status_toast.connect(self.toast.show_message)
 
         self.remote_view.status_toast.connect(self.toast.show_message)
 
@@ -278,6 +329,7 @@ class MainWindow(QMainWindow):
         self.monitor_view.retranslate_ui()
         self.remote_view.retranslate_ui()
         self.settings_view.retranslate_ui()
+        self.studio_view.retranslate_ui()
 
     def navigate(self, key: str) -> None:
         idx_map = {
@@ -287,6 +339,7 @@ class MainWindow(QMainWindow):
             "monitor": 3,
             "remote": 4,
             "settings": 5,
+            "studio": 6,
         }
         if key not in idx_map:
             return
@@ -308,6 +361,8 @@ class MainWindow(QMainWindow):
             self.dashboard_view.refresh()
         elif key == "library":
             self.library_view.refresh()
+        elif key == "studio":
+            self.studio_view.refresh()
 
     def _open_game(self, game_id: str) -> None:
         self.game_view.load_game(game_id)
@@ -423,6 +478,7 @@ class MainWindow(QMainWindow):
         self.hotkeys.unregister_all()
         self.remote.stop()
         self.telemetry.stop()
+        self.runtime.detach_and_restore(self.game_view.game)
         self.engine.shutdown()
         self.overlay.hide()
         self.hud.hide()
