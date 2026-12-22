@@ -137,7 +137,8 @@ def test_live_ui_retranslation_without_restart(tmp_path: Path):
     assert win._nav_btns["library"].text().strip() == "Library"
     assert win.dashboard_view.header.title_lbl.text() == "Control Center"
     assert win.library_view.header.title_lbl.text() == "Game Library"
-    assert win.game_view.tabs.tabText(1) == "Memory Scanner"
+    assert win.game_view.tabs.tabText(1) == "Mods"
+    assert win.studio_view.tabs.tabText(5) == "Memory Scanner"
 
     # Switch to pt_BR directly via SettingsView language combo (simulating user click!)
     pt_idx = win.settings_view.lang_combo.findData("pt_BR")
@@ -154,8 +155,13 @@ def test_live_ui_retranslation_without_restart(tmp_path: Path):
     assert win._nav_btns["settings"].text().strip() == "Configurações"
     assert win.dashboard_view.header.title_lbl.text() == "Central de Controle"
     assert win.library_view.header.title_lbl.text() == "Biblioteca de Jogos"
-    assert win.game_view.tabs.tabText(1) == "Scanner de Memória"
-    assert win.game_view.tabs.tabText(2) == "Gerenciador de Saves"
+    assert win.game_view.tabs.tabText(0) == "Visão Geral"
+    assert win.game_view.tabs.tabText(1) == "Mods"
+    assert win.game_view.tabs.tabText(2) == "Trainers"
+    assert win.game_view.tabs.tabText(3) == "Dependências"
+    assert win.game_view.tabs.tabText(4) == "Arquivos e Instalação"
+    assert win.game_view.tabs.tabText(5) == "Saves"
+    assert win.studio_view.tabs.tabText(5) == "Scanner de Memória"
     assert win.monitor_view.header.title_lbl.text() == "Monitor de Desempenho"
     assert win.remote_view.header.title_lbl.text() == "Controle Remoto LAN"
     assert win.overlay.close_btn.text() == "Esc ×"
@@ -170,6 +176,7 @@ def test_live_ui_retranslation_without_restart(tmp_path: Path):
     assert win.windowTitle() == "VORTEX — Offline Game Companion"
     assert win._nav_btns["dashboard"].text().strip() == "Dashboard"
     assert win._nav_btns["library"].text().strip() == "Library"
-    assert win.game_view.tabs.tabText(1) == "Memory Scanner"
+    assert win.game_view.tabs.tabText(1) == "Mods"
+    assert win.studio_view.tabs.tabText(5) == "Memory Scanner"
 
     win.quit_app()

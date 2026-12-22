@@ -1,8 +1,9 @@
-"""Game Detail Workspace with live i18n and 5 complete tabs: Trainers, Scanner, Saves, Mods, Map & Guides."""
+"""Game Detail Control Hub with live i18n and 7 tabs: Overview, Mods (+ Nexus), Trainers, Dependencies, Files, Saves, Maps & Guides."""
 from __future__ import annotations
 
 import os
 import shutil
+import webbrowser
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -40,8 +43,24 @@ from PySide6.QtWidgets import (
 
 from ...core.config import get_data_dir
 from ...core.database import Database, new_id, now_iso
-from ...core.models import Game, GuideNote, MapAsset, MapPin, TrainerMod, TrainerOptionDef, TrainerPackageDef
-from ...localization import fmt_bytes, fmt_datetime, fmt_playtime, get_language_manager, tr
+from ...core.models import (
+    ExternalMod,
+    Game,
+    GuideNote,
+    MapAsset,
+    MapPin,
+    ModDependencyRecord,
+    TrainerMod,
+    TrainerOptionDef,
+    TrainerPackageDef,
+)
+from ...localization import fmt_bytes, fmt_datetime, fmt_int, fmt_playtime, get_language_manager, tr
+from ...runtime import (
+    TrainerInspectionReport,
+    TrainerPackageInspector,
+    UniversalTrainerCatalog,
+    VortexTrainerBridge,
+)
 from ...services.catalog_manager import CatalogManager
 from ...services.compatibility import (
     COMPAT_COMPATIBLE,
@@ -52,11 +71,16 @@ from ...services.compatibility import (
     COMPAT_UPDATE_AVAILABLE,
     CompatibilityEngine,
 )
+from ...services.dependency_manager import DependencyManager
 from ...services.mod_catalog import ModCatalogService
 from ...services.mod_manager import ModManager
+from ...services.nexus_client import NexusModsClient, resolve_nexus_domain
 from ...services.save_manager import SaveManager, detect_save_directory
+from ...services.smart_installer import SmartModInstaller
 from ...services.trainer_engine import TrainerEngine
 from ...services.trainer_runtime import TrainerRuntimeController
+from ...studio.file_analyzer import GameFileAnalyzer
+from ...studio.games import GameAdapterRegistry
 from ...win32.process import find_process_for_game, list_running_processes, set_process_priority
 from ..icons import make_icon
 from ..theme import TOKENS
@@ -64,8 +88,9 @@ from ..widgets.collapsible_section import CollapsibleSection
 from ..widgets.hotkey_edit import HotkeyEdit
 from ..widgets.map_canvas import PIN_COLORS, MapCanvas
 from ..widgets.toggle_switch import ToggleSwitch
-from ..widgets.ui_kit import EmptyState, StatusBadge
-from .scanner_panel import ScannerPanel
+from ..widgets.ui_kit import EmptyState, StatCard, StatusBadge
+from .nexus_dialogs import InstallConfirmDialog, NexusApiKeyDialog, NexusModDetailDialog
+from .trainer_dialogs import TrainerImportDialog, UniversalCatalogDialog
 
 _PRIO_OPTIONS = (
     ("normal", "common.priority_normal"),
@@ -457,6 +482,7 @@ class GameDetailView(QWidget):
     hotkeys_refresh_requested = Signal()
     status_toast = Signal(str, str)
     back_requested = Signal()
+    studio_requested = Signal(str)
 
     def __init__(
         self,
@@ -467,6 +493,13 @@ class GameDetailView(QWidget):
         catalog_mgr: Optional[CatalogManager] = None,
         compat_engine: Optional[CompatibilityEngine] = None,
         runtime: Optional[TrainerRuntimeController] = None,
+        nexus_client: Optional[NexusModsClient] = None,
+        dep_mgr: Optional[DependencyManager] = None,
+        installer: Optional[SmartModInstaller] = None,
+        file_analyzer: Optional[GameFileAnalyzer] = None,
+        bridge: Optional[VortexTrainerBridge] = None,
+        universal_catalog: Optional[UniversalTrainerCatalog] = None,
+        inspector: Optional[TrainerPackageInspector] = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -478,16 +511,31 @@ class GameDetailView(QWidget):
         self.compat_engine = compat_engine or CompatibilityEngine(db)
         self.catalog_mgr = catalog_mgr or CatalogManager(db, parent=self)
         self.runtime = runtime or TrainerRuntimeController(db, engine, self.compat_engine, self.catalog_mgr, parent=self)
+        self.dep_mgr = dep_mgr or DependencyManager(db)
+        self.nexus_client = nexus_client or NexusModsClient(db, parent=self)
+        self.installer = installer or SmartModInstaller(db, mod_mgr, self.dep_mgr)
+        self.file_analyzer = file_analyzer or GameFileAnalyzer(db)
+        self.trainer_inspector = inspector or TrainerPackageInspector(db, keystore=getattr(self.catalog_mgr, "keystore", None))
+        self.bridge = bridge or VortexTrainerBridge(db, engine, self.runtime, self.compat_engine, self.catalog_mgr, parent=self)
+        self.universal_catalog = universal_catalog or UniversalTrainerCatalog(db, self.catalog_mgr, nexus_client=self.nexus_client)
+        self.game_adapters = GameAdapterRegistry()
         self.game: Optional[Game] = None
         self._live_labels: dict[str, QLabel] = {}
         self._option_meta: dict[str, TrainerOptionDef] = {}
         self._active_playstyle: str = "all"
+        self._active_feature_query: str = ""
+        self._active_cat_filter: str = "all"
         self._current_map_id: Optional[str] = None
         self._current_guide_id: Optional[str] = None
+        self._nexus_mods_cache: list[ExternalMod] = []
+        self._toggle_widgets: dict[str, ToggleSwitch] = {}
+        self._feature_state_labels: dict[str, QLabel] = {}
+
+        self.bridge.status_changed.connect(self._on_bridge_status_changed)
 
         self.catalog_mgr.catalog_updated.connect(lambda _n: self._refresh_trainers() if self.game else None)
         self.catalog_mgr.installed_changed.connect(
-            lambda gid: (self.engine.reload_active_game(), self._refresh_trainers()) if self.game and gid == self.game.id else None
+            lambda gid: (self.engine.reload_active_game(), self._refresh_trainers(), self._refresh_overview()) if self.game and gid == self.game.id else None
         )
         self.catalog_mgr.sync_finished.connect(
             lambda ok, msg: (
@@ -495,6 +543,7 @@ class GameDetailView(QWidget):
                 self._refresh_trainers() if self.game else None,
             )
         )
+        self.nexus_client.mods_loaded.connect(self._on_nexus_mods_loaded)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 16, 24, 16)
@@ -523,12 +572,14 @@ class GameDetailView(QWidget):
         self.framework_badge = StatusBadge("", "info")
         self.framework_badge.setVisible(False)
         self.mods_count_badge = StatusBadge("", "neutral")
+        self.deps_badge = StatusBadge("", "neutral")
         title_line.addWidget(self.title_lbl)
         title_line.addWidget(self.launcher_badge)
         title_line.addWidget(self.version_badge)
         title_line.addWidget(self.compat_badge)
         title_line.addWidget(self.framework_badge)
         title_line.addWidget(self.mods_count_badge)
+        title_line.addWidget(self.deps_badge)
         title_line.addStretch(1)
         self.meta_lbl = QLabel("")
         self.meta_lbl.setStyleSheet("color: #B4ADBF; font-size: 12px;")
@@ -561,16 +612,15 @@ class GameDetailView(QWidget):
         blay.addLayout(actions)
         root.addWidget(self.banner)
 
-        # Tabs
+        # 7-Tab Active Game Control Hub (Scanner relocated to Engineering Studio)
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_trainers_tab(), "")
-        self.scanner_panel = ScannerPanel(self.engine)
-        self.scanner_panel.trainer_added.connect(self._refresh_trainers)
-        self.scanner_panel.status_toast.connect(self.status_toast.emit)
-        self.tabs.addTab(self.scanner_panel, "")
-        self.tabs.addTab(self._build_saves_tab(), "")
-        self.tabs.addTab(self._build_mods_tab(), "")
-        self.tabs.addTab(self._build_maps_guides_tab(), "")
+        self.tabs.addTab(self._build_overview_tab(), "")     # 0
+        self.tabs.addTab(self._build_mods_tab(), "")         # 1
+        self.tabs.addTab(self._build_trainers_tab(), "")     # 2
+        self.tabs.addTab(self._build_deps_tab(), "")         # 3
+        self.tabs.addTab(self._build_files_tab(), "")        # 4
+        self.tabs.addTab(self._build_saves_tab(), "")        # 5
+        self.tabs.addTab(self._build_maps_guides_tab(), "")  # 6
         root.addWidget(self.tabs, 1)
 
         self._live_timer = QTimer(self)
@@ -584,11 +634,238 @@ class GameDetailView(QWidget):
         self.retranslate_ui()
 
     # ---------------- BUILD TABS ----------------
+    def _build_overview_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        host = QWidget()
+        host.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 10, 4, 8)
+        lay.setSpacing(16)
+
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(12)
+        self.ov_kpi_mods = StatCard("mod", accent_color=TOKENS["info"])
+        self.ov_kpi_trainers = StatCard("trainer", accent_color=TOKENS["neon_highlight"])
+        self.ov_kpi_deps = StatCard("shield", accent_color=TOKENS["warning"])
+        self.ov_kpi_compat = StatCard("studio", accent_color=TOKENS["purple_primary"])
+        kpi_row.addWidget(self.ov_kpi_mods, 1)
+        kpi_row.addWidget(self.ov_kpi_trainers, 1)
+        kpi_row.addWidget(self.ov_kpi_deps, 1)
+        kpi_row.addWidget(self.ov_kpi_compat, 1)
+        lay.addLayout(kpi_row)
+
+        # Real alerts card
+        alerts_card = QFrame()
+        alerts_card.setObjectName("CardElevated")
+        al = QVBoxLayout(alerts_card)
+        al.setContentsMargins(16, 14, 16, 14)
+        al.setSpacing(8)
+        self.ov_alerts_title = QLabel()
+        self.ov_alerts_title.setObjectName("SectionTitle")
+        al.addWidget(self.ov_alerts_title)
+        self.ov_alerts_box = QVBoxLayout()
+        self.ov_alerts_box.setSpacing(6)
+        al.addLayout(self.ov_alerts_box)
+        lay.addWidget(alerts_card)
+
+        # Quick jump grid
+        nav_card = QFrame()
+        nav_card.setObjectName("Card")
+        nl = QVBoxLayout(nav_card)
+        nl.setContentsMargins(16, 14, 16, 14)
+        nl.setSpacing(10)
+        self.ov_quick_title = QLabel()
+        self.ov_quick_title.setObjectName("SectionTitle")
+        nl.addWidget(self.ov_quick_title)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        self.ov_go_mods = QPushButton()
+        self.ov_go_mods.setObjectName("PrimaryBtn")
+        self.ov_go_mods.clicked.connect(lambda: (self.tabs.setCurrentIndex(1), self._set_mods_subtab(0)))
+        self.ov_go_nexus = QPushButton()
+        self.ov_go_nexus.setObjectName("Accent2Btn")
+        self.ov_go_nexus.clicked.connect(lambda: (self.tabs.setCurrentIndex(1), self._set_mods_subtab(1)))
+        self.ov_go_trainers = QPushButton()
+        self.ov_go_trainers.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        self.ov_go_deps = QPushButton()
+        self.ov_go_deps.clicked.connect(lambda: self.tabs.setCurrentIndex(3))
+        self.ov_go_files = QPushButton()
+        self.ov_go_files.clicked.connect(lambda: self.tabs.setCurrentIndex(4))
+        self.ov_go_saves = QPushButton()
+        self.ov_go_saves.clicked.connect(lambda: self.tabs.setCurrentIndex(5))
+        self.ov_go_studio = QPushButton()
+        self.ov_go_studio.clicked.connect(lambda: self.studio_requested.emit(self.game.id) if self.game else None)
+        grid.addWidget(self.ov_go_mods, 0, 0)
+        grid.addWidget(self.ov_go_nexus, 0, 1)
+        grid.addWidget(self.ov_go_trainers, 0, 2)
+        grid.addWidget(self.ov_go_deps, 1, 0)
+        grid.addWidget(self.ov_go_files, 1, 1)
+        grid.addWidget(self.ov_go_saves, 1, 2)
+        grid.addWidget(self.ov_go_studio, 2, 0, 1, 3)
+        nl.addLayout(grid)
+        lay.addWidget(nav_card)
+        lay.addStretch(1)
+
+        scroll.setWidget(host)
+        return scroll
+
+    def _build_deps_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.deps_scan_btn = QPushButton()
+        self.deps_scan_btn.setObjectName("PrimaryBtn")
+        self.deps_scan_btn.clicked.connect(self._scan_dependencies)
+        self.deps_open_url_btn = QPushButton()
+        self.deps_open_url_btn.clicked.connect(self._open_selected_dep_url)
+        self.deps_summary_lbl = QLabel()
+        self.deps_summary_lbl.setObjectName("Aux")
+        bar.addWidget(self.deps_scan_btn)
+        bar.addWidget(self.deps_open_url_btn)
+        bar.addStretch(1)
+        bar.addWidget(self.deps_summary_lbl)
+        lay.addLayout(bar)
+
+        self.deps_table = QTableWidget(0, 5)
+        self.deps_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.deps_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.deps_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.deps_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.deps_table, 1)
+        return w
+
+    def _build_files_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(10)
+
+        # Installation & Build summary card
+        sum_card = QFrame()
+        sum_card.setObjectName("CardElevated")
+        sl = QVBoxLayout(sum_card)
+        sl.setContentsMargins(14, 12, 14, 12)
+        sl.setSpacing(6)
+        hdr_row = QHBoxLayout()
+        self.files_sum_title = QLabel()
+        self.files_sum_title.setObjectName("SectionTitle")
+        self.files_scan_btn = QPushButton()
+        self.files_scan_btn.setObjectName("PrimaryBtn")
+        self.files_scan_btn.clicked.connect(self._quick_scan_game_files)
+        self.files_open_dir_btn = QPushButton()
+        self.files_open_dir_btn.clicked.connect(self._open_game_dir)
+        hdr_row.addWidget(self.files_sum_title)
+        hdr_row.addStretch(1)
+        hdr_row.addWidget(self.files_scan_btn)
+        hdr_row.addWidget(self.files_open_dir_btn)
+        sl.addLayout(hdr_row)
+
+        self.files_sum_box = QPlainTextEdit()
+        self.files_sum_box.setReadOnly(True)
+        self.files_sum_box.setMaximumHeight(112)
+        self.files_sum_box.setStyleSheet("font-family: 'Cascadia Code', monospace; font-size: 11px;")
+        sl.addWidget(self.files_sum_box)
+        lay.addWidget(sum_card)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        hist_w = QWidget()
+        hl = QVBoxLayout(hist_w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        h_bar = QHBoxLayout()
+        self.files_hist_title = QLabel()
+        self.files_hist_title.setObjectName("SectionTitle")
+        self.files_uninstall_btn = QPushButton()
+        self.files_uninstall_btn.setObjectName("DangerBtn")
+        self.files_uninstall_btn.clicked.connect(self._uninstall_selected_install_record)
+        h_bar.addWidget(self.files_hist_title)
+        h_bar.addStretch(1)
+        h_bar.addWidget(self.files_uninstall_btn)
+        hl.addLayout(h_bar)
+
+        self.install_hist_table = QTableWidget(0, 6)
+        self.install_hist_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.install_hist_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.install_hist_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        hl.addWidget(self.install_hist_table, 1)
+        splitter.addWidget(hist_w)
+
+        self.files_quick_table = QTableWidget(0, 4)
+        self.files_quick_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.files_quick_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        splitter.addWidget(self.files_quick_table)
+        splitter.setSizes([210, 170])
+        lay.addWidget(splitter, 1)
+        return w
+
     def _build_trainers_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(10)
+
+        # Unified Runtime Status & Actions Toolbar
+        hub_bar = QFrame()
+        hub_bar.setObjectName("Card")
+        hub_lay = QHBoxLayout(hub_bar)
+        hub_lay.setContentsMargins(12, 8, 12, 8)
+        hub_lay.setSpacing(8)
+        self.rt_prefix_lbl = QLabel()
+        self.rt_prefix_lbl.setObjectName("Aux")
+        self.rt_state_badge = StatusBadge("", "neutral")
+        self.rt_ev_prefix_lbl = QLabel()
+        self.rt_ev_prefix_lbl.setObjectName("Aux")
+        self.rt_ev_badge = StatusBadge("", "info")
+        self.trainer_search_edit = QLineEdit()
+        self.trainer_search_edit.setMinimumWidth(160)
+        self.trainer_search_edit.textChanged.connect(self._on_trainer_search_changed)
+        self.trainer_cat_combo = QComboBox()
+        self.trainer_cat_combo.setMinimumWidth(120)
+        self.trainer_cat_combo.currentIndexChanged.connect(self._on_trainer_cat_changed)
+        self.import_trainer_btn = QPushButton()
+        self.import_trainer_btn.setObjectName("PrimaryBtn")
+        self.import_trainer_btn.clicked.connect(self._open_trainer_import_dialog)
+        self.sources_btn = QPushButton()
+        self.sources_btn.clicked.connect(self._open_universal_sources_dialog)
+        hub_lay.addWidget(self.rt_prefix_lbl)
+        hub_lay.addWidget(self.rt_state_badge)
+        hub_lay.addWidget(self.rt_ev_prefix_lbl)
+        hub_lay.addWidget(self.rt_ev_badge)
+        hub_lay.addWidget(self.trainer_search_edit, 1)
+        hub_lay.addWidget(self.trainer_cat_combo)
+        hub_lay.addWidget(self.sources_btn)
+        hub_lay.addWidget(self.import_trainer_btn)
+        lay.addWidget(hub_bar)
+
+        # Managed external process bar (hidden unless external EXE trainer is running)
+        self.ext_bar = QFrame()
+        self.ext_bar.setObjectName("CardElevated")
+        self.ext_bar.setVisible(False)
+        ebl = QHBoxLayout(self.ext_bar)
+        ebl.setContentsMargins(12, 6, 12, 6)
+        self.ext_bar_lbl = QLabel()
+        self.ext_bar_lbl.setStyleSheet(f"font-weight: 700; color: {TOKENS['neon_highlight']};")
+        self.ext_stop_btn = QPushButton()
+        self.ext_stop_btn.setObjectName("DangerBtn")
+        self.ext_stop_btn.clicked.connect(self._stop_external_trainer)
+        ebl.addWidget(self.ext_bar_lbl, 1)
+        ebl.addWidget(self.ext_stop_btn)
+        lay.addWidget(self.ext_bar)
+
+        # Hotkey conflict warning banner (auto-shown on duplicates)
+        self.conflict_banner = QLabel()
+        self.conflict_banner.setVisible(False)
+        self.conflict_banner.setWordWrap(True)
+        self.conflict_banner.setStyleSheet(
+            f"background: #2A1F10; border: 1px solid {TOKENS['warning']}; border-radius: 8px; "
+            f"padding: 6px 10px; color: {TOKENS['warning']}; font-size: 12px; font-weight: 600;"
+        )
+        lay.addWidget(self.conflict_banner)
 
         # Automatic Trainer Strip (populated per game from local/remote catalog)
         self.catalog_strip = QFrame()
@@ -735,16 +1012,49 @@ class GameDetailView(QWidget):
         lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(10)
 
+        # Sub-navigation bar: Installed Mods | Nexus Mods Catalog
+        nav = QFrame()
+        nav.setObjectName("ToolbarCard")
+        nlay = QHBoxLayout(nav)
+        nlay.setContentsMargins(10, 7, 10, 7)
+        nlay.setSpacing(8)
+        self.mods_sub_installed_btn = QPushButton()
+        self.mods_sub_installed_btn.setObjectName("FilterPill")
+        self.mods_sub_installed_btn.setProperty("active", True)
+        self.mods_sub_installed_btn.clicked.connect(lambda: self._set_mods_subtab(0))
+        self.mods_sub_nexus_btn = QPushButton()
+        self.mods_sub_nexus_btn.setObjectName("FilterPill")
+        self.mods_sub_nexus_btn.setProperty("active", False)
+        self.mods_sub_nexus_btn.clicked.connect(lambda: self._set_mods_subtab(1))
+        nlay.addWidget(self.mods_sub_installed_btn)
+        nlay.addWidget(self.mods_sub_nexus_btn)
+        nlay.addStretch(1)
+
+        self.smart_import_btn = QPushButton()
+        self.smart_import_btn.setObjectName("PrimaryBtn")
+        self.smart_import_btn.clicked.connect(self._smart_import_mod)
+        self.nexus_key_btn = QPushButton()
+        self.nexus_key_btn.clicked.connect(self._open_nexus_api_key_dialog)
+        nlay.addWidget(self.nexus_key_btn)
+        nlay.addWidget(self.smart_import_btn)
+        lay.addWidget(nav)
+
+        self.mods_stack = QStackedWidget()
+
+        # Page 0: Installed Mods
+        inst_page = QWidget()
+        il = QVBoxLayout(inst_page)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(8)
         act = QHBoxLayout()
         self.add_zip_btn = QPushButton()
-        self.add_zip_btn.setObjectName("PrimaryBtn")
         self.add_zip_btn.clicked.connect(self._add_local_mod_zip)
         self.add_dir_btn = QPushButton()
         self.add_dir_btn.clicked.connect(self._add_local_mod_dir)
         act.addWidget(self.add_zip_btn)
         act.addWidget(self.add_dir_btn)
         act.addStretch(1)
-        lay.addLayout(act)
+        il.addLayout(act)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -755,7 +1065,53 @@ class GameDetailView(QWidget):
         self.local_mods_layout.setSpacing(8)
         self.local_mods_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self.local_mods_host)
-        lay.addWidget(scroll, 1)
+        il.addWidget(scroll, 1)
+        self.mods_stack.addWidget(inst_page)
+
+        # Page 1: Nexus Mods Catalog
+        nex_page = QWidget()
+        nl = QVBoxLayout(nex_page)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.setSpacing(8)
+
+        nbar = QHBoxLayout()
+        nbar.setSpacing(8)
+        self.nexus_search_edit = QLineEdit()
+        self.nexus_search_edit.returnPressed.connect(self._search_nexus_mods)
+        self.nexus_cat_combo = QComboBox()
+        self.nexus_cat_combo.setMinimumWidth(150)
+        self.nexus_sort_combo = QComboBox()
+        self.nexus_sort_combo.addItem("", "endorsements")
+        self.nexus_sort_combo.addItem("", "downloads")
+        self.nexus_sort_combo.addItem("", "updated")
+        self.nexus_sort_combo.addItem("", "name")
+        self.nexus_search_btn = QPushButton()
+        self.nexus_search_btn.setObjectName("PrimaryBtn")
+        self.nexus_search_btn.clicked.connect(self._search_nexus_mods)
+        nbar.addWidget(self.nexus_search_edit, 1)
+        nbar.addWidget(self.nexus_cat_combo)
+        nbar.addWidget(self.nexus_sort_combo)
+        nbar.addWidget(self.nexus_search_btn)
+        nl.addLayout(nbar)
+
+        self.nexus_status_lbl = QLabel()
+        self.nexus_status_lbl.setObjectName("Aux")
+        self.nexus_status_lbl.setWordWrap(True)
+        nl.addWidget(self.nexus_status_lbl)
+
+        nex_scroll = QScrollArea()
+        nex_scroll.setWidgetResizable(True)
+        self.nexus_host = QWidget()
+        self.nexus_host.setStyleSheet("background: transparent;")
+        self.nexus_layout = QVBoxLayout(self.nexus_host)
+        self.nexus_layout.setContentsMargins(0, 4, 6, 8)
+        self.nexus_layout.setSpacing(8)
+        self.nexus_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        nex_scroll.setWidget(self.nexus_host)
+        nl.addWidget(nex_scroll, 1)
+        self.mods_stack.addWidget(nex_page)
+
+        lay.addWidget(self.mods_stack, 1)
         return w
 
     def _build_maps_guides_tab(self) -> QWidget:
@@ -860,17 +1216,78 @@ class GameDetailView(QWidget):
         for idx, (_pk, tk) in enumerate(_PRIO_OPTIONS):
             self.prio_combo.setItemText(idx, tr(tk))
 
-        self.tabs.setTabText(0, tr("game_detail.tab_trainers"))
-        self.tabs.setTabText(1, tr("game_detail.tab_scanner"))
-        self.tabs.setTabText(2, tr("game_detail.tab_saves"))
-        self.tabs.setTabText(3, tr("game_detail.tab_mods"))
-        self.tabs.setTabText(4, tr("game_detail.tab_maps_guides"))
+        self.tabs.setTabText(0, tr("game_detail.tab_overview"))
+        self.tabs.setTabText(1, tr("game_detail.tab_mods"))
+        self.tabs.setTabText(2, tr("game_detail.tab_trainers"))
+        self.tabs.setTabText(3, tr("game_detail.tab_deps"))
+        self.tabs.setTabText(4, tr("game_detail.tab_files"))
+        self.tabs.setTabText(5, tr("game_detail.tab_saves"))
+        self.tabs.setTabText(6, tr("game_detail.tab_maps_guides"))
+
+        self.ov_alerts_title.setText(tr("overview.alerts_title"))
+        self.ov_quick_title.setText(tr("overview.quick_title"))
+        self.ov_go_mods.setText(tr("overview.go_mods"))
+        self.ov_go_nexus.setText(tr("overview.go_nexus"))
+        self.ov_go_trainers.setText(tr("overview.go_trainers"))
+        self.ov_go_deps.setText(tr("overview.go_deps"))
+        self.ov_go_files.setText(tr("overview.go_files"))
+        self.ov_go_saves.setText(tr("overview.go_saves"))
+        self.ov_go_studio.setText(tr("overview.go_studio"))
+
+        self.mods_sub_installed_btn.setText(tr("nexus.subtab_installed"))
+        self.mods_sub_nexus_btn.setText(tr("nexus.subtab_catalog"))
+        self.smart_import_btn.setText(tr("installer.smart_import_btn"))
+        self._update_nexus_key_btn_text()
+        self.nexus_search_edit.setPlaceholderText(tr("nexus.search_ph"))
+        self.nexus_search_btn.setText(tr("nexus.search_btn"))
+        sort_keys = ("nexus.sort_endorsements", "nexus.sort_downloads", "nexus.sort_updated", "nexus.sort_name")
+        for idx, sk in enumerate(sort_keys):
+            self.nexus_sort_combo.setItemText(idx, tr(sk))
+        if not self._nexus_mods_cache:
+            self.nexus_status_lbl.setText(tr("nexus.empty_catalog"))
+
+        self.deps_scan_btn.setText(tr("deps.scan_btn"))
+        self.deps_open_url_btn.setText(tr("deps.open_url_btn"))
+        self.deps_table.setHorizontalHeaderLabels([
+            tr("deps.col_name"),
+            tr("deps.col_status"),
+            tr("deps.col_version"),
+            tr("deps.col_path"),
+            tr("deps.col_notes"),
+        ])
+
+        self.files_sum_title.setText(tr("files_tab.summary_title"))
+        self.files_scan_btn.setText(tr("files_tab.scan_files_btn"))
+        self.files_open_dir_btn.setText(tr("files_tab.open_dir_btn"))
+        self.files_hist_title.setText(tr("files_tab.history_title"))
+        self.files_uninstall_btn.setText(tr("files_tab.uninstall_btn"))
+        self.install_hist_table.setHorizontalHeaderLabels([
+            tr("files_tab.col_mod"),
+            tr("files_tab.col_ver"),
+            tr("files_tab.col_format"),
+            tr("files_tab.col_target"),
+            tr("files_tab.col_status"),
+            tr("files_tab.col_date"),
+        ])
+        self.files_quick_table.setHorizontalHeaderLabels([
+            tr("files_tab.col_rel"),
+            tr("files_tab.col_cat"),
+            tr("files_tab.col_size"),
+            tr("files_tab.col_disc"),
+        ])
 
         self.apply_prof_btn.setText(tr("trainer.apply_profile"))
         self.save_prof_btn.setText(tr("trainer.save_profile"))
         self.auto_prof_btn.setText(tr("trainer.set_auto_apply"))
         self.sync_cat_btn.setText(tr("catalog.sync_btn"))
         self.suggestions_btn.setText(tr("trainer.suggestions_btn"))
+        self.rt_prefix_lbl.setText(tr("trainer_hub.runtime_label"))
+        self.rt_ev_prefix_lbl.setText(tr("trainer_hub.evidence_label"))
+        self.trainer_search_edit.setPlaceholderText(tr("trainer_hub.search_ph"))
+        self.import_trainer_btn.setText(tr("trainer_hub.import_btn"))
+        self.sources_btn.setText(tr("trainer_hub.sources_btn"))
+        self.ext_stop_btn.setText(tr("trainer_hub.ext_stop_btn"))
+        self._on_bridge_status_changed(self.bridge.get_status())
         for ps_id, tkey in _PLAYSTYLE_FILTERS:
             if ps_id in self._ps_btns:
                 self._ps_btns[ps_id].setText(tr(tkey))
@@ -928,11 +1345,13 @@ class GameDetailView(QWidget):
             self.title_lbl.setText(tr("game_detail.select_game"))
             self.meta_lbl.setText("")
 
-        self.scanner_panel.retranslate_ui()
         self._on_attached_changed(self.engine.attached_pid, self.engine.attached_exe)
         self._refresh_trainers()
         self._refresh_saves()
         self._refresh_local_mods()
+        self._refresh_deps()
+        self._refresh_files_tab()
+        self._refresh_overview()
         self._refresh_map_pins()
 
     # ---------------- LOAD GAME ----------------
@@ -954,13 +1373,28 @@ class GameDetailView(QWidget):
         )
         self.save_dir_edit.setText(g.save_dir)
         self.engine.load_game(g.id)
-        self.scanner_panel.set_game_id(g.id)
+        self.bridge.load_native_game(g)
+        self._nexus_mods_cache = []
+        self._populate_nexus_categories()
         self._refresh_trainers()
         self._refresh_saves()
         self._refresh_local_mods()
+        self._refresh_deps()
+        self._refresh_files_tab()
+        self._refresh_overview()
         self._refresh_maps()
         self._refresh_guides()
         self._on_attached_changed(self.engine.attached_pid, self.engine.attached_exe)
+        # Load cached Nexus entries immediately without hitting network
+        dom = resolve_nexus_domain(g)
+        cached = self.db.list_external_mods(dom)
+        if cached:
+            self._nexus_mods_cache = cached
+            self._render_nexus_cards(cached)
+            self.nexus_status_lbl.setText(tr("nexus.offline_banner"))
+        else:
+            self._render_nexus_cards([])
+            self.nexus_status_lbl.setText(tr("nexus.empty_catalog"))
 
     # ---------------- ATTACH / LAUNCH ----------------
     def _on_play(self) -> None:
@@ -1228,6 +1662,8 @@ class GameDetailView(QWidget):
         self._refresh_profiles()
         self._refresh_catalog_strip()
         self._live_labels.clear()
+        self._toggle_widgets.clear()
+        self._feature_state_labels.clear()
         while self.mods_layout.count():
             it = self.mods_layout.takeAt(0)
             if it.widget():
@@ -1237,10 +1673,32 @@ class GameDetailView(QWidget):
 
         self._option_meta = self.catalog_mgr.get_option_meta_map(self.game.id)
         all_mods = self.db.list_trainer_mods(self.game.id)
+        prefs = {p.feature_id: p for p in self.db.list_trainer_feature_prefs(self.game.id)}
+        self._populate_trainer_categories(all_mods)
+
+        mods = list(all_mods)
         if self._active_playstyle != "all":
-            mods = [m for m in all_mods if (m.playstyle or "assist").lower() == self._active_playstyle]
+            mods = [m for m in mods if (m.playstyle or "assist").lower() == self._active_playstyle]
+        if self._active_feature_query:
+            q = self._active_feature_query.lower()
+            mods = [
+                m for m in mods
+                if q in m.name.lower() or q in (m.description or "").lower() or q in (m.category or "").lower()
+            ]
+        if self._active_cat_filter == "__pinned__":
+            mods = [m for m in mods if (prefs.get(m.id).pinned if m.id in prefs else m.pinned)]
+        elif self._active_cat_filter == "__favorites__":
+            mods = [m for m in mods if (m.id in prefs and prefs[m.id].favorite)]
+        elif self._active_cat_filter not in ("all", ""):
+            mods = [m for m in mods if (m.category or "Player").strip().lower() == self._active_cat_filter.lower()]
+
+        conflicts = self.bridge.detect_hotkey_conflicts()
+        if conflicts:
+            details = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(conflicts.items()))
+            self.conflict_banner.setText(tr("trainer_hub.conflict_banner", details=details))
+            self.conflict_banner.setVisible(True)
         else:
-            mods = all_mods
+            self.conflict_banner.setVisible(False)
 
         if not mods:
             empty = EmptyState("trainer", tr("game_detail.tab_trainers"), tr("trainer.empty_state"), tr("trainer.suggestions_btn"))
@@ -1249,11 +1707,11 @@ class GameDetailView(QWidget):
             return
 
         # 1. Pinned section at top ("Fixado")
-        pinned = [m for m in mods if m.pinned]
+        pinned = [m for m in mods if (prefs.get(m.id).pinned if m.id in prefs else m.pinned)]
         if pinned:
             p_sec = CollapsibleSection(
                 tr("trainer.section_pinned"),
-                active_count=sum(1 for m in pinned if m.enabled),
+                active_count=sum(1 for m in pinned if m.enabled and self.engine.is_attached),
                 total_count=len(pinned),
                 expanded=True,
                 accent_color=TOKENS["warning"],
@@ -1276,7 +1734,7 @@ class GameDetailView(QWidget):
             items = grouped[cat]
             sec = CollapsibleSection(
                 _category_display_name(cat),
-                active_count=sum(1 for m in items if m.enabled),
+                active_count=sum(1 for m in items if m.enabled and self.engine.is_attached),
                 total_count=len(items),
                 expanded=True,
                 accent_color=TOKENS["purple_primary"],
@@ -1298,13 +1756,29 @@ class GameDetailView(QWidget):
         top = QHBoxLayout()
         top.setSpacing(9)
 
+        # Favorite button (♥ / ♡) persisted in trainer_feature_prefs
+        pref = None
+        if self.game:
+            pref = next((p for p in self.db.list_trainer_feature_prefs(self.game.id) if p.feature_id == m.id), None)
+        is_fav = bool(pref.favorite) if pref else False
+        fav_btn = QPushButton("♥" if is_fav else "♡")
+        fav_btn.setFixedSize(24, 26)
+        fav_btn.setToolTip(tr("trainer_hub.fav_tooltip"))
+        fav_btn.setStyleSheet(
+            f"padding: 0; border-radius: 6px; font-size: 13px; background: transparent; border: none; "
+            f"color: {TOKENS['error'] if is_fav else TOKENS['text_muted']};"
+        )
+        fav_btn.clicked.connect(lambda _=False, mid=m.id, cur=is_fav: self._toggle_fav_mod(mid, cur))
+        top.addWidget(fav_btn)
+
         # Pin button (★ / ☆)
-        pin_btn = QPushButton("★" if m.pinned else "☆")
+        is_pin = bool(pref.pinned) if pref else m.pinned
+        pin_btn = QPushButton("★" if is_pin else "☆")
         pin_btn.setFixedSize(26, 26)
         pin_btn.setToolTip(tr("trainer.pin_tooltip"))
         pin_btn.setStyleSheet(
             f"padding: 0; border-radius: 6px; font-size: 14px; background: transparent; border: none; "
-            f"color: {TOKENS['warning'] if m.pinned else TOKENS['text_muted']};"
+            f"color: {TOKENS['warning'] if is_pin else TOKENS['text_muted']};"
         )
         pin_btn.clicked.connect(lambda _=False, mid=m.id: self._toggle_pin_mod(mid))
         top.addWidget(pin_btn)
@@ -1354,16 +1828,19 @@ class GameDetailView(QWidget):
             btn.clicked.connect(lambda _=False, mid=m.id: self._trigger_action(mid))
             top.addWidget(btn)
         else:
-            state_lbl = QLabel(tr("trainer.toggle_on") if m.enabled else tr("trainer.toggle_off"))
+            confirmed_on = bool(m.enabled and self.engine.is_attached)
+            state_lbl = QLabel(tr("trainer.toggle_on") if confirmed_on else tr("trainer.toggle_off"))
             state_lbl.setFixedWidth(26)
             state_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             state_lbl.setStyleSheet(
-                f"font-size: 11px; font-weight: 700; color: {TOKENS['success'] if m.enabled else TOKENS['text_muted']};"
+                f"font-size: 11px; font-weight: 700; color: {TOKENS['success'] if confirmed_on else TOKENS['text_muted']};"
             )
             sw = ToggleSwitch(width=40, height=22)
-            sw.setCheckedSilent(m.enabled)
-            sw.setToolTip(tr("trainer.deactivate") if m.enabled else tr("trainer.activate"))
+            sw.setCheckedSilent(confirmed_on)
+            sw.setToolTip(tr("trainer.deactivate") if confirmed_on else tr("trainer.activate"))
             sw.toggled.connect(lambda checked, mid=m.id: self._toggle_mod(mid, checked))
+            self._toggle_widgets[m.id] = sw
+            self._feature_state_labels[m.id] = state_lbl
             top.addWidget(state_lbl)
             top.addWidget(sw)
 
@@ -1451,12 +1928,125 @@ class GameDetailView(QWidget):
             m = self.db.get_trainer_mod(mod_id)
             target = (not m.enabled) if (force is None and m) else bool(force)
             if target:
-                ok, msg = self.runtime.activate_option(self.game, mod_id)
+                ok, msg = self.bridge.enable_feature(mod_id)
             else:
-                ok, msg = self.runtime.deactivate_option(self.game, mod_id, restore_original=True)
+                ok, msg = self.bridge.disable_feature(mod_id)
+            # Iron rule: never leave toggle visually ON unless runtime confirmed activation
+            sw = self._toggle_widgets.get(mod_id)
+            lbl = self._feature_state_labels.get(mod_id)
+            confirmed_on = target and ok
+            if sw is not None:
+                sw.setCheckedSilent(confirmed_on)
+            if lbl is not None:
+                lbl.setText(tr("trainer.toggle_on") if confirmed_on else tr("trainer.toggle_off"))
+                lbl.setStyleSheet(
+                    f"font-size: 11px; font-weight: 700; color: {TOKENS['success'] if confirmed_on else TOKENS['text_muted']};"
+                )
         else:
             ok, msg = self.engine.toggle_mod(mod_id, force)
         self.status_toast.emit("success" if ok else "warn", msg)
+
+    # ---------------- UNIFIED TRAINER RUNTIME HUB ----------------
+    def _on_bridge_status_changed(self, st) -> None:
+        st_key = f"runtime.state_{st.state}"
+        tone = {
+            "connected": "success",
+            "ready": "success",
+            "enabled": "success",
+            "waiting_game": "warning",
+            "incompatible": "error",
+            "init_failed": "error",
+            "comm_failed": "error",
+        }.get(st.state, "neutral")
+        self.rt_state_badge.set_status(tr(st_key), tone)
+        ev_key = f"runtime.ev_{st.compat_level}"
+        self.rt_ev_badge.set_status(tr(ev_key), "info" if st.compat_level != "lab_validated" else "success")
+        if st.message:
+            self.rt_state_badge.setToolTip(st.message)
+        if st.external_pid > 0:
+            self.ext_bar_lbl.setText(tr("trainer_hub.ext_bar_title", name=st.trainer_name, pid=st.external_pid))
+            self.ext_bar.setVisible(True)
+        else:
+            self.ext_bar.setVisible(False)
+
+    def _on_trainer_search_changed(self, text: str) -> None:
+        self._active_feature_query = text.strip()
+        self._refresh_trainers()
+
+    def _on_trainer_cat_changed(self, _idx: int = 0) -> None:
+        self._active_cat_filter = str(self.trainer_cat_combo.currentData() or "all")
+        self._refresh_trainers()
+
+    def _populate_trainer_categories(self, mods: list[TrainerMod]) -> None:
+        cur = self._active_cat_filter
+        self.trainer_cat_combo.blockSignals(True)
+        self.trainer_cat_combo.clear()
+        self.trainer_cat_combo.addItem(tr("trainer_hub.cat_all"), "all")
+        self.trainer_cat_combo.addItem(tr("trainer_hub.filter_pinned"), "__pinned__")
+        self.trainer_cat_combo.addItem(tr("trainer_hub.filter_favorites"), "__favorites__")
+        cats = sorted({(m.category or "Player").strip() for m in mods})
+        for c in cats:
+            self.trainer_cat_combo.addItem(_category_display_name(c), c)
+        idx = self.trainer_cat_combo.findData(cur)
+        if idx >= 0:
+            self.trainer_cat_combo.setCurrentIndex(idx)
+        self.trainer_cat_combo.blockSignals(False)
+
+    def _toggle_fav_mod(self, mod_id: str, cur: bool) -> None:
+        if not self.game:
+            return
+        self.bridge.set_feature_pref(self.game.id, "", mod_id, favorite=not cur)
+        self._refresh_trainers()
+
+    def _open_trainer_import_dialog(self) -> None:
+        if not self.game:
+            return
+        dlg = TrainerImportDialog(self.trainer_inspector, self.game, parent=self)
+        dlg.approved_import.connect(self._handle_approved_trainer_import)
+        dlg.approved_external_launch.connect(self._handle_approved_external_launch)
+        dlg.exec()
+
+    def _handle_approved_trainer_import(self, rep: TrainerInspectionReport) -> None:
+        if not self.game:
+            return
+        src = Path(rep.source_path)
+        if rep.detected_format == "vortex_pkg_v2":
+            ok, pkg, msg = self.catalog_mgr.import_trainer_package(src)
+            if ok and pkg:
+                self.status_toast.emit("success", tr("trainer_import.imported_ok", name=pkg.name, mode=tr(f"runtime.mode_{rep.integration_mode}")))
+                self._refresh_trainers()
+            else:
+                self.status_toast.emit("error", msg)
+        elif rep.detected_format == "trainer_json_v1":
+            cnt = self.engine.import_trainer_json(self.game.id, src)
+            self.status_toast.emit("success", tr("trainer.import_json_success", count=cnt))
+            self._refresh_trainers()
+        elif rep.detected_format == "cheat_table":
+            cnt = self.engine.import_cheat_table(self.game.id, src)
+            self.status_toast.emit("success", tr("trainer.import_ct_success", count=cnt, file=src.name))
+            self._refresh_trainers()
+        elif rep.detected_format == "vortex_ipc_v1":
+            import json as _json
+            raw = _json.loads(src.read_text(encoding="utf-8"))
+            wpath = src.parent / str(raw.get("worker_script", ""))
+            ok, msg = self.bridge.load_ipc_trainer(self.game, wpath, approved=True, trainer_name=rep.name)
+            self.status_toast.emit("success" if ok else "error", msg)
+
+    def _handle_approved_external_launch(self, rep: TrainerInspectionReport) -> None:
+        if not self.game:
+            return
+        ok, msg = self.bridge.load_external_exe_trainer(self.game, rep.source_path, rep, approved=True)
+        self.status_toast.emit("success" if ok else "error", tr("trainer_import.ext_launched", name=rep.name) if ok else msg)
+
+    def _stop_external_trainer(self) -> None:
+        self.bridge.stop_external_or_worker()
+
+    def _open_universal_sources_dialog(self) -> None:
+        if not self.game:
+            return
+        dlg = UniversalCatalogDialog(self.universal_catalog, self.game, parent=self)
+        dlg.import_local_requested.connect(self._open_trainer_import_dialog)
+        dlg.exec()
 
     def _trigger_action(self, mod_id: str) -> None:
         if self.game:
@@ -1473,7 +2063,7 @@ class GameDetailView(QWidget):
         self.status_toast.emit("success" if ok else "info", msg)
 
     def _refresh_live_values(self) -> None:
-        if not self.game or not self.engine.is_attached or self.tabs.currentIndex() != 0:
+        if not self.game or not self.engine.is_attached or self.tabs.currentIndex() != 2:
             return
         for mod in self.engine.get_active_mods():
             lbl = self._live_labels.get(mod.id)
@@ -1725,6 +2315,7 @@ class GameDetailView(QWidget):
             return
         entry, msg = self.mod_mgr.add_mod(self.game.id, Path(path).stem, path, subdir)
         self._refresh_local_mods()
+        self._refresh_overview()
         self.status_toast.emit("success" if entry else "error", msg)
 
     def _add_local_mod_dir(self) -> None:
@@ -1738,16 +2329,19 @@ class GameDetailView(QWidget):
             return
         entry, msg = self.mod_mgr.add_mod(self.game.id, Path(path).name, path, subdir)
         self._refresh_local_mods()
+        self._refresh_overview()
         self.status_toast.emit("success" if entry else "error", msg)
 
     def _toggle_local_mod(self, mod_id: str, checked: bool) -> None:
         ok, msg = self.mod_mgr.enable_mod(mod_id) if checked else self.mod_mgr.disable_mod(mod_id)
         self._refresh_local_mods()
+        self._refresh_overview()
         self.status_toast.emit("success" if ok else "error", msg)
 
     def _remove_local_mod(self, mod_id: str) -> None:
         ok, msg = self.mod_mgr.remove_mod(mod_id)
         self._refresh_local_mods()
+        self._refresh_overview()
         self.status_toast.emit("info" if ok else "error", msg)
 
     # ---------------- MAPS & GUIDES ----------------
@@ -1917,3 +2511,381 @@ class GameDetailView(QWidget):
             return
         self.db.delete_guide(self._current_guide_id)
         self._refresh_guides()
+
+    # ---------------- OVERVIEW HUB ----------------
+    def _refresh_overview(self) -> None:
+        while self.ov_alerts_box.count():
+            it = self.ov_alerts_box.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not self.game:
+            return
+
+        local_mods = self.db.list_local_mods(self.game.id)
+        installs = [r for r in self.db.list_mod_installs(self.game.id) if r.status == "installed"]
+        trainers_avail = len(self.catalog_mgr.find_trainers_for_game(self.game))
+        trainer_opts = len(self.db.list_trainer_mods(self.game.id))
+        deps = self.db.list_mod_dependencies(self.game.id)
+        if not deps:
+            deps = self.dep_mgr.scan_game(self.game)
+        deps_inst = sum(1 for d in deps if d.status == "installed")
+        deps_miss = [d.name for d in deps if d.status == "missing"]
+
+        self.ov_kpi_mods.update_content(
+            tr("overview.kpi_mods"),
+            fmt_int(len(local_mods)),
+            tr("overview.kpi_mods_sub", history=fmt_int(len(installs))),
+        )
+        self.ov_kpi_trainers.update_content(
+            tr("overview.kpi_trainers"),
+            fmt_int(trainers_avail),
+            tr("overview.kpi_trainers_sub", options=fmt_int(trainer_opts)),
+        )
+        self.ov_kpi_deps.update_content(
+            tr("overview.kpi_deps"),
+            fmt_int(len(deps_miss)),
+            tr("overview.kpi_deps_sub", installed=fmt_int(deps_inst), total=fmt_int(len(deps))),
+        )
+
+        # Update header badges with real counts
+        self.mods_count_badge.set_status(tr("game_detail.mods_installed_badge", count=len(local_mods)), "info" if local_mods else "neutral")
+        if deps_miss:
+            self.deps_badge.set_status(tr("game_detail.deps_pending_badge", count=len(deps_miss)), "warning")
+            self.deps_badge.setVisible(True)
+        elif deps:
+            self.deps_badge.set_status(tr("game_detail.deps_ok_badge"), "success")
+            self.deps_badge.setVisible(True)
+        else:
+            self.deps_badge.setVisible(False)
+
+        # Real compatibility & engine metadata
+        inst = self.compat_engine.inspect_game_installation(self.game)
+        compat_text = self.compat_badge.text() or tr("compat.unconfirmed")
+        build_sub = f"{inst.engine_type or 'unknown'} · {inst.file_version or inst.product_version or tr('compat.version_unknown')}"
+        self.ov_kpi_compat.update_content(tr("overview.kpi_compat"), compat_text, build_sub)
+
+        # Collect real alerts only (never fabricate!)
+        alerts: list[tuple[str, str]] = []
+        if not self.game.exe_path or not Path(self.game.exe_path).exists():
+            alerts.append(("warning", tr("overview.alert_no_exe")))
+        if deps_miss:
+            alerts.append(("warning", tr("overview.alert_missing_deps", names=", ".join(deps_miss))))
+        conflicts = self.mod_mgr.detect_conflicts(self.game.id)
+        if conflicts:
+            names = sorted({n for lst in conflicts.values() for n in lst})
+            alerts.append(("error", tr("overview.alert_conflicts", names=", ".join(names))))
+        if compat_text in (tr("compat.unconfirmed"), ""):
+            alerts.append(("info", tr("overview.alert_unconfirmed_compat")))
+        provs = self.db.list_mod_provenance(self.game.id)
+        if any(p.evidence_stage == "real_install" and p.compat_status == "unconfirmed" for p in provs[:5]):
+            alerts.append(("info", tr("overview.alert_prov_install")))
+
+        if not alerts:
+            lbl = QLabel(tr("overview.no_alerts"))
+            lbl.setStyleSheet(f"color: {TOKENS['success']}; font-size: 13px;")
+            lbl.setWordWrap(True)
+            self.ov_alerts_box.addWidget(lbl)
+        else:
+            for tone, text in alerts:
+                row = QFrame()
+                row.setStyleSheet(
+                    f"background: {TOKENS['surface']}; border: 1px solid {TOKENS['border']}; border-radius: 8px;"
+                )
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(10, 8, 10, 8)
+                rl.setSpacing(10)
+                badge_txt = {"error": "!", "warning": "!", "info": "i"}.get(tone, "•")
+                rl.addWidget(StatusBadge(badge_txt, tone))
+                msg = QLabel(text)
+                msg.setWordWrap(True)
+                msg.setStyleSheet(f"color: {TOKENS['text_primary']}; font-size: 12px;")
+                rl.addWidget(msg, 1)
+                self.ov_alerts_box.addWidget(row)
+
+    # ---------------- MODS SUB-TABS & SMART IMPORT ----------------
+    def _set_mods_subtab(self, index: int) -> None:
+        self.mods_stack.setCurrentIndex(index)
+        for i, btn in enumerate((self.mods_sub_installed_btn, self.mods_sub_nexus_btn)):
+            btn.setProperty("active", i == index)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _smart_import_mod(self) -> None:
+        if not self.game:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("installer.pick_title"), "", tr("installer.pick_filter")
+        )
+        if not path:
+            return
+        self._run_install_plan(Path(path), source_label="manual_import")
+
+    def _run_install_plan(
+        self,
+        archive_path: Path,
+        *,
+        external_mod: Optional[ExternalMod] = None,
+        source_label: str = "manual_import",
+    ) -> None:
+        if not self.game:
+            return
+        plan = self.installer.inspect_package(
+            archive_path, self.game, external_mod=external_mod, source_label=source_label
+        )
+        if not plan.can_install or plan.security_risk == "blocked":
+            QMessageBox.critical(
+                self,
+                tr("installer.blocked_title"),
+                tr("installer.blocked_msg", reason="\n• ".join(plan.findings) or "Security policy"),
+            )
+            return
+        dlg = InstallConfirmDialog(plan, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        ok, msg, _rec = self.installer.execute_install(plan, approved=True)
+        if ok:
+            self.status_toast.emit("success", tr("installer.installed_toast", name=plan.mod_name))
+        else:
+            self.status_toast.emit("error", msg)
+        self._refresh_local_mods()
+        self._refresh_files_tab()
+        self._refresh_overview()
+
+    # ---------------- NEXUS MODS CATALOG ----------------
+    def _update_nexus_key_btn_text(self) -> None:
+        has_key = self.nexus_client.cred_store.has_api_key()
+        self.nexus_key_btn.setText(tr("nexus.api_key_configured") if has_key else tr("nexus.api_key_btn"))
+
+    def _open_nexus_api_key_dialog(self) -> None:
+        dlg = NexusApiKeyDialog(self.nexus_client, parent=self)
+        dlg.key_changed.connect(self._update_nexus_key_btn_text)
+        dlg.key_changed.connect(self._populate_nexus_categories)
+        dlg.exec()
+
+    def _populate_nexus_categories(self) -> None:
+        cur = str(self.nexus_cat_combo.currentData() or "All")
+        self.nexus_cat_combo.blockSignals(True)
+        self.nexus_cat_combo.clear()
+        self.nexus_cat_combo.addItem(tr("nexus.category_all"), "All")
+        if self.game:
+            dom = resolve_nexus_domain(self.game)
+            for cname in self.nexus_client.get_categories(dom):
+                self.nexus_cat_combo.addItem(cname, cname)
+        idx = self.nexus_cat_combo.findData(cur)
+        if idx >= 0:
+            self.nexus_cat_combo.setCurrentIndex(idx)
+        self.nexus_cat_combo.blockSignals(False)
+
+    def _search_nexus_mods(self) -> None:
+        if not self.game:
+            return
+        dom = resolve_nexus_domain(self.game)
+        q = self.nexus_search_edit.text().strip()
+        cat = str(self.nexus_cat_combo.currentData() or "All")
+        sort_by = str(self.nexus_sort_combo.currentData() or "endorsements")
+        self.nexus_status_lbl.setText(tr("nexus.loading"))
+        self.nexus_client.search_mods_async(dom, query=q, category=cat, sort_by=sort_by, count=24)
+
+    def _on_nexus_mods_loaded(self, domain: str, mods: list, total: int, from_cache: bool, _msg: str) -> None:
+        if not self.game or resolve_nexus_domain(self.game) != domain:
+            return
+        self._nexus_mods_cache = list(mods)
+        if from_cache:
+            self.nexus_status_lbl.setText(tr("nexus.offline_banner"))
+        else:
+            self.nexus_status_lbl.setText(tr("nexus.live_banner", total=fmt_int(total), domain=domain))
+        self._populate_nexus_categories()
+        self._render_nexus_cards(self._nexus_mods_cache)
+
+    def _render_nexus_cards(self, mods: list[ExternalMod]) -> None:
+        while self.nexus_layout.count():
+            it = self.nexus_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not mods:
+            empty = EmptyState("mod", tr("nexus.subtab_catalog"), tr("nexus.empty_catalog"), tr("nexus.search_btn"))
+            empty.action_clicked.connect(self._search_nexus_mods)
+            self.nexus_layout.addWidget(empty)
+            return
+
+        for em in mods:
+            card = QFrame()
+            card.setObjectName("Card")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(14, 10, 14, 10)
+            row.setSpacing(12)
+
+            info = QVBoxLayout()
+            info.setSpacing(3)
+            trow = QHBoxLayout()
+            trow.setSpacing(8)
+            nm = QLabel(em.name)
+            nm.setStyleSheet(f"font-weight: 700; font-size: 13px; color: {TOKENS['text_primary']};")
+            trow.addWidget(nm)
+            if em.category_name:
+                trow.addWidget(StatusBadge(em.category_name, "purple"))
+            trow.addStretch(1)
+            stats = QLabel(
+                tr("nexus.card_stats", downloads=fmt_int(em.downloads), endorsements=fmt_int(em.endorsements))
+            )
+            stats.setObjectName("Aux")
+            trow.addWidget(stats)
+            info.addLayout(trow)
+
+            meta = QLabel(tr("nexus.card_author", author=em.author or "—", version=em.version or "—"))
+            meta.setObjectName("Muted")
+            info.addWidget(meta)
+
+            if em.summary:
+                summ = QLabel(em.summary[:220] + ("…" if len(em.summary) > 220 else ""))
+                summ.setObjectName("Aux")
+                summ.setWordWrap(True)
+                info.addWidget(summ)
+            row.addLayout(info, 1)
+
+            btns = QVBoxLayout()
+            btns.setSpacing(6)
+            det_btn = QPushButton(tr("nexus.details_btn"))
+            det_btn.setObjectName("PrimaryBtn")
+            det_btn.clicked.connect(lambda _=False, m=em: self._open_nexus_detail(m))
+            open_btn = QPushButton(tr("nexus.open_page_btn"))
+            open_btn.clicked.connect(lambda _=False, u=em.page_url: webbrowser.open(u) if u else None)
+            btns.addWidget(det_btn)
+            btns.addWidget(open_btn)
+            row.addLayout(btns)
+            self.nexus_layout.addWidget(card)
+
+    def _open_nexus_detail(self, ext_mod: ExternalMod) -> None:
+        ok, detailed, files, _msg = self.nexus_client.get_mod_details(ext_mod.game_domain, ext_mod.mod_id)
+        target = detailed if (ok and detailed) else ext_mod
+        dlg = NexusModDetailDialog(self.nexus_client, target, files=files, parent=self)
+        dlg.archive_ready_for_import.connect(
+            lambda p, em: self._run_install_plan(Path(p), external_mod=em, source_label="nexus_api")
+        )
+        dlg.exec()
+
+    # ---------------- DEPENDENCIES TAB ----------------
+    def _scan_dependencies(self) -> None:
+        if not self.game:
+            return
+        self.dep_mgr.scan_game(self.game)
+        self._refresh_deps()
+        self._refresh_overview()
+        self.status_toast.emit("success", self.deps_summary_lbl.text())
+
+    def _refresh_deps(self) -> None:
+        self.deps_table.setRowCount(0)
+        if not self.game:
+            self.deps_summary_lbl.setText("")
+            return
+        deps = self.db.list_mod_dependencies(self.game.id)
+        if not deps:
+            deps = self.dep_mgr.scan_game(self.game)
+        self.deps_table.setRowCount(len(deps))
+        inst_cnt = 0
+        miss_cnt = 0
+        for r, d in enumerate(deps):
+            if d.status == "installed":
+                inst_cnt += 1
+                st_txt = tr("deps.status_installed")
+            elif d.status == "missing":
+                miss_cnt += 1
+                st_txt = tr("deps.status_missing")
+            else:
+                st_txt = tr("deps.status_optional")
+            it = QTableWidgetItem(d.name)
+            it.setData(Qt.ItemDataRole.UserRole, d)
+            self.deps_table.setItem(r, 0, it)
+            st_item = QTableWidgetItem(st_txt)
+            color = TOKENS["success"] if d.status == "installed" else (TOKENS["warning"] if d.status == "missing" else TOKENS["text_muted"])
+            st_item.setForeground(QColor(color))
+            self.deps_table.setItem(r, 1, st_item)
+            self.deps_table.setItem(r, 2, QTableWidgetItem(d.detected_version or "—"))
+            self.deps_table.setItem(r, 3, QTableWidgetItem(d.detected_path or "—"))
+            self.deps_table.setItem(r, 4, QTableWidgetItem(d.notes))
+        self.deps_summary_lbl.setText(
+            tr("deps.summary", installed=inst_cnt, missing=miss_cnt, total=len(deps))
+            if deps else tr("deps.empty_state")
+        )
+
+    def _open_selected_dep_url(self) -> None:
+        row = self.deps_table.currentRow()
+        if row < 0:
+            return
+        rec: ModDependencyRecord = self.deps_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if rec and rec.official_url:
+            webbrowser.open(rec.official_url)
+        else:
+            self.status_toast.emit("info", tr("deps.no_url"))
+
+    # ---------------- FILES & INSTALLATION TAB ----------------
+    def _refresh_files_tab(self) -> None:
+        if not self.game:
+            self.files_sum_box.clear()
+            self.install_hist_table.setRowCount(0)
+            return
+        inst = self.compat_engine.inspect_game_installation(self.game)
+        adapter = self.game_adapters.find_adapter(self.game)
+        adapter_txt = f"{adapter.describe(self.game).adapter_id}" if adapter else "generic"
+        configs = adapter.describe(self.game).config_paths_found if adapter else []
+        lines = [
+            f"{tr('files_tab.lbl_dir')} {self.game.install_dir or '—'}",
+            f"{tr('files_tab.lbl_exe')} {self.game.exe_path or '—'}",
+            f"{tr('files_tab.lbl_ver')} {inst.file_version or inst.product_version or 'N/A'}",
+            f"{tr('files_tab.lbl_sha')} {inst.exe_sha256 or 'N/A'}",
+            f"{tr('files_tab.lbl_engine')} {inst.engine_type or 'unknown'} / {adapter_txt}",
+            f"{tr('files_tab.lbl_configs')} {', '.join(configs) if configs else '—'}",
+        ]
+        self.files_sum_box.setPlainText("\n".join(lines))
+
+        hist = self.db.list_mod_installs(self.game.id)
+        self.install_hist_table.setRowCount(len(hist))
+        for r, h in enumerate(hist):
+            it = QTableWidgetItem(h.mod_name)
+            it.setData(Qt.ItemDataRole.UserRole, h.id)
+            self.install_hist_table.setItem(r, 0, it)
+            self.install_hist_table.setItem(r, 1, QTableWidgetItem(h.version))
+            self.install_hist_table.setItem(r, 2, QTableWidgetItem(h.mod_format))
+            self.install_hist_table.setItem(r, 3, QTableWidgetItem(h.target_root or "<root>"))
+            self.install_hist_table.setItem(r, 4, QTableWidgetItem(h.status))
+            self.install_hist_table.setItem(r, 5, QTableWidgetItem(fmt_datetime(h.installed_at)))
+
+    def _quick_scan_game_files(self) -> None:
+        if not self.game or not self.game.install_dir:
+            return
+        fs = self.file_analyzer.scan_directory(self.game.install_dir)
+        self.files_quick_table.setRowCount(len(fs.all_files))
+        for r, f in enumerate(fs.all_files):
+            self.files_quick_table.setItem(r, 0, QTableWidgetItem(f.rel_path))
+            self.files_quick_table.setItem(r, 1, QTableWidgetItem(f.category))
+            self.files_quick_table.setItem(r, 2, QTableWidgetItem(fmt_bytes(f.size_bytes)))
+            self.files_quick_table.setItem(r, 3, QTableWidgetItem(f.discipline))
+        self.status_toast.emit("info", f"Scanned {fs.scanned_count} file(s).")
+
+    def _open_game_dir(self) -> None:
+        if self.game and self.game.install_dir and Path(self.game.install_dir).is_dir():
+            os.startfile(self.game.install_dir)
+
+    def _uninstall_selected_install_record(self) -> None:
+        row = self.install_hist_table.currentRow()
+        if row < 0:
+            return
+        iid = str(self.install_hist_table.item(row, 0).data(Qt.ItemDataRole.UserRole) or "")
+        mname = self.install_hist_table.item(row, 0).text()
+        reply = QMessageBox.question(
+            self,
+            tr("installer.confirm_uninstall_title"),
+            tr("installer.confirm_uninstall_body", name=mname),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg = self.installer.uninstall_install_record(iid)
+        if ok:
+            self.status_toast.emit("info", tr("installer.uninstall_ok", name=mname))
+        else:
+            self.status_toast.emit("error", tr("installer.uninstall_blocked", error=msg))
+        self._refresh_local_mods()
+        self._refresh_files_tab()
+        self._refresh_overview()

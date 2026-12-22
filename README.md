@@ -13,7 +13,7 @@
   - **Plataforma Automática de Trainers (v2):** Catálogo local offline (`official_catalog.json`) + sincronização opcional em segundo plano, correspondência multifator, instalação/atualização/remoção em 1 clique, validação SHA-256 + assinaturas digitais **Ed25519 (RFC 8032)**, motor honesto de compatibilidade (7 estados incluindo `partial`), controles dinâmicos (`toggle`, `numeric`, `multiplier`, `quantity`, `choice`, `action`) e restauração segura de valores originais.
   - **VORTEX Engineering Studio:** Análise estática PE (`pefile`), detecção multi-engine (`Unity Mono/IL2CPP`, `Unreal`, `Godot`, `RPG Maker`, `RAGE`, `Anvil`, `Source`) e frameworks (`BepInEx`, `MelonLoader`, `UE4SS`, `ScriptHook`, `REFramework`), inspeção segura de arquivos, descoberta com evidências, pesquisa de memória com validação *write-verify-restore*, gerador de mods reversíveis (`ModGenerator`), gerador de trainers assinados (`TrainerGenerator`), auditoria somente leitura de importações (`ContentImportInspector`) e gestão de chaves Ed25519.
   - **Ferramentas Avançadas / Criadores:** Importação de pacotes `vortex-trainer-pkg-v2`, `.CT` e `.vortex-trainer.json`, perfis com auto-aplicar e `mod_suggestions.json`.
-  - **Scanner de Memória:** `exact`, `range`, `changed`, `unchanged`, `increased`, `decreased` e **AoB (`??`)**, edição por duplo clique e adição direta ao trainer.
+  - **Central de Jogo Ativo (7 abas) & Integração Nexus Mods:** Visão Geral, Mods (Instalados + Catálogo oficial Nexus GraphQL v2/REST v1 com cache offline e chave DPAPI), Trainers (**Unified Trainer Runtime & Control Center** com adaptadores nativo, IPC isolado e externo gerenciado, catálogo universal deduplicado, favoritos/busca e detecção de conflitos de atalho), Dependências (`DependencyManager`), Arquivos e Instalação (`SmartModInstaller` com rollback e proteção de arquivos compartilhados), Saves e Mapas/Guias. O Scanner de Memória reside no Engineering Studio.
   - **Gerenciador de Saves:** Snapshots ZIP manuais, diálogo de confirmação e backup automático pré-restauração.
   - **Gerenciador de Mods Locais:** Deploy de `.zip`/pastas, detecção automática de conflitos de sobreposição, backup de arquivos originais e *rollback* limpo.
   - **Mapas Interativos & Guias Markdown:** Zoom (`+`/`−`), ajuste de tela, pan, pinos categorizados com checklist e anotações locais.
@@ -46,9 +46,11 @@ Saída: `dist\Vortex\Vortex.exe`.
 ## Documentação
 
 - [docs/01_VISAO_GERAL_VORTEX.md](docs/01_VISAO_GERAL_VORTEX.md) — Visão geral do produto, Design System Dark Fusion, módulos e decisões técnicas.
-- [docs/02_ARQUITETURA_E_REQUISITOS.md](docs/02_ARQUITETURA_E_REQUISITOS.md) — Arquitetura modular, diagrama final, esquema SQLite (21 tabelas), contratos Win32 e empacotamento.
+- [docs/02_ARQUITETURA_E_REQUISITOS.md](docs/02_ARQUITETURA_E_REQUISITOS.md) — Arquitetura modular, diagrama final, esquema SQLite (29 tabelas), contratos Win32 e empacotamento.
 - [docs/03_ESPECIFICACAO_TRAINERS.md](docs/03_ESPECIFICACAO_TRAINERS.md) — Especificação técnica para criadores de pacotes de trainer (`vortex-trainer-pkg-v2`).
 - [docs/04_AUDITORIA_ENGENHARIA.md](docs/04_AUDITORIA_ENGENHARIA.md) — Inventário técnico do ambiente, ferramentas, estrutura dos jogos e estratégia Ed25519.
 - [docs/05_ADVANCED_ENGINEERING_AUDIT.md](docs/05_ADVANCED_ENGINEERING_AUDIT.md) — Diagnóstico avançado de código, criptografia e prioridades técnicas.
 - [docs/06_REAL_WORLD_VALIDATION.md](docs/06_REAL_WORLD_VALIDATION.md) — Validação real (RDR2, ACO e laboratório controlado) com hashes SHA-256 e provas de rollback.
 - [docs/07_SECURITY_AUDIT.md](docs/07_SECURITY_AUDIT.md) — Matriz de auditoria de segurança (15 vetores auditados e mitigados).
+- [docs/08_NEXUS_MODS_INTEGRATION.md](docs/08_NEXUS_MODS_INTEGRATION.md) — Integração oficial Nexus Mods, Central de 7 abas, DependencyManager e SmartModInstaller (ACO).
+- [docs/09_UNIFIED_TRAINER_RUNTIME.md](docs/09_UNIFIED_TRAINER_RUNTIME.md) — Unified Trainer Runtime & Control Center, adaptadores (nativo/IPC/externo), fontes universais e relatório ACO.

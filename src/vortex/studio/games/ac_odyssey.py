@@ -10,6 +10,15 @@ from .base import ConfigModPreset, GameAdapter, GameAdapterSpec
 
 class ACOdysseyAdapter(GameAdapter):
     STEAM_APPID = "812140"
+    NEXUS_DOMAIN = "assassinscreedodyssey"
+    NEXUS_GAME_ID = 2610
+
+    # Format routing targets (own independent specification; no third-party code copied)
+    FORMAT_TARGET_MAP = {
+        ".forger2": "ForgerPatches",
+        ".dds": "ResoRep/modded",
+        ".asi": "scripts",
+    }
 
     def matches(self, game: Game) -> bool:
         if game.platform.lower() == "steam" and str(game.platform_id) == self.STEAM_APPID:
@@ -34,12 +43,28 @@ class ACOdysseyAdapter(GameAdapter):
             game_title="Assassin's Creed Odyssey",
             steam_appid=self.STEAM_APPID,
             engine_type="anvil",
-            supported_formats=[".ini (ACOdyssey.ini)", ".json (embedding/prefetch manifests)", ".forge (metadata)"],
+            supported_formats=[
+                ".forger2 (ForgerPatches/)",
+                ".dds (ResoRep/modded/)",
+                ".forge / .data (dlc_XX/ or root with backup)",
+                "Extracted/ (AnvilToolkit layout)",
+                "fomod/ModuleConfig.xml",
+                ".ini (ACOdyssey.ini)",
+                ".json (embedding/prefetch manifests)",
+                ".zip (archives)",
+            ],
             supported_features=[
                 "Read-only PE & modular DLC layout inspection",
+                "Smart ACO format routing with mandatory vanilla backup & rollback",
                 "Declarative INI settings patching with byte-for-byte rollback",
+                "Nexus Mods GraphQL v2 catalog integration (domain: assassinscreedodyssey)",
             ],
-            dependencies=["User Documents/Assassin's Creed Odyssey/ACOdyssey.ini"],
+            dependencies=[
+                "Forger Patch Manager (for .forger2)",
+                "Resorep (for loose .dds textures)",
+                "AnvilToolkit (for .forge/.data/Extracted)",
+                "User Documents/Assassin's Creed Odyssey/ACOdyssey.ini",
+            ],
             limitations=[
                 "ACOdyssey.exe (~273 MB) has empty PE version strings and high section entropy (.pdata ~7.94)",
                 ".forge archives are proprietary packed containers (metadata only)",

@@ -16,6 +16,10 @@ from .models import (
     DownloadRecord,
     EngineeringReport,
     ExecutionRecord,
+    ExternalMod,
+    ExternalModFile,
+    ExternalTrainerEntry,
+    ExtractionRecord,
     Game,
     GameInstallation,
     GeneratedModRecord,
@@ -26,11 +30,14 @@ from .models import (
     MapAsset,
     MapPin,
     MemoryDiscovery,
+    ModDependencyRecord,
+    ModInstallRecord,
+    ModProvenanceRecord,
     SaveSnapshot,
+    TrainerFeaturePref,
     TrainerMod,
     TrainerProfile,
     TrustedKey,
-    ExtractionRecord,
 )
 
 SCHEMA = """
@@ -345,6 +352,126 @@ CREATE TABLE IF NOT EXISTS extraction_records (
     origin TEXT NOT NULL DEFAULT 'local_game_install',
     limitations TEXT NOT NULL DEFAULT '',
     extracted_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS external_mods (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'nexus',
+    game_domain TEXT NOT NULL DEFAULT '',
+    game_numeric_id INTEGER NOT NULL DEFAULT 0,
+    mod_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    category_name TEXT NOT NULL DEFAULT '',
+    category_id INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    endorsements INTEGER NOT NULL DEFAULT 0,
+    picture_url TEXT NOT NULL DEFAULT '',
+    page_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'published',
+    adult INTEGER NOT NULL DEFAULT 0,
+    requirements_json TEXT NOT NULL DEFAULT '[]',
+    dlc_requirements_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS external_mod_files (
+    id TEXT PRIMARY KEY,
+    external_mod_id TEXT NOT NULL,
+    file_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    uploaded_at TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    changelog_json TEXT NOT NULL DEFAULT '[]',
+    FOREIGN KEY (external_mod_id) REFERENCES external_mods(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mod_dependencies (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    dep_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'missing',
+    detected_version TEXT NOT NULL DEFAULT '',
+    detected_path TEXT NOT NULL DEFAULT '',
+    official_url TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(game_id, dep_id),
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mod_install_history (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    local_mod_id TEXT NOT NULL DEFAULT '',
+    external_mod_id TEXT NOT NULL DEFAULT '',
+    mod_name TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual_import',
+    mod_format TEXT NOT NULL DEFAULT 'zip_mod',
+    target_root TEXT NOT NULL DEFAULT '',
+    source_sha256 TEXT NOT NULL DEFAULT '',
+    installed_files_json TEXT NOT NULL DEFAULT '{}',
+    dependencies_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'installed',
+    installed_at TEXT NOT NULL DEFAULT '',
+    removed_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mod_provenance (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    item_kind TEXT NOT NULL DEFAULT 'mod',
+    item_id TEXT NOT NULL DEFAULT '',
+    compat_status TEXT NOT NULL DEFAULT 'unconfirmed',
+    evidence_stage TEXT NOT NULL DEFAULT 'static_analysis',
+    notes TEXT NOT NULL DEFAULT '',
+    recorded_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS external_trainer_entries (
+    id TEXT PRIMARY KEY,
+    canonical_key TEXT NOT NULL UNIQUE,
+    game_title TEXT NOT NULL DEFAULT '',
+    game_appid TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    integration_mode TEXT NOT NULL DEFAULT 'classified_only',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    page_url TEXT NOT NULL DEFAULT '',
+    local_path TEXT NOT NULL DEFAULT '',
+    compat_level TEXT NOT NULL DEFAULT 'author_declared',
+    security_risk TEXT NOT NULL DEFAULT 'medium',
+    inspection_json TEXT NOT NULL DEFAULT '{}',
+    features_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS trainer_feature_prefs (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    trainer_id TEXT NOT NULL,
+    feature_id TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    custom_hotkey TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(game_id, trainer_id, feature_id),
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
 );
 """
 
@@ -1755,6 +1882,511 @@ class Database:
                 for r in rows
             ]
 
+    # ---------------- EXTERNAL MODS (NEXUS CACHE) ----------------
+    @staticmethod
+    def _row_to_ext_mod(r: sqlite3.Row) -> ExternalMod:
+        return ExternalMod(
+            id=r["id"],
+            provider=r["provider"],
+            game_domain=r["game_domain"],
+            game_numeric_id=int(r["game_numeric_id"]),
+            mod_id=int(r["mod_id"]),
+            name=r["name"],
+            summary=r["summary"],
+            description=r["description"],
+            author=r["author"],
+            version=r["version"],
+            category_name=r["category_name"],
+            category_id=int(r["category_id"]),
+            downloads=int(r["downloads"]),
+            endorsements=int(r["endorsements"]),
+            picture_url=r["picture_url"],
+            page_url=r["page_url"],
+            status=r["status"],
+            adult=bool(r["adult"]),
+            requirements_json=r["requirements_json"],
+            dlc_requirements_json=r["dlc_requirements_json"],
+            updated_at=r["updated_at"],
+            fetched_at=r["fetched_at"],
+        )
+
+    def upsert_external_mod(self, m: ExternalMod) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO external_mods (
+                    id, provider, game_domain, game_numeric_id, mod_id, name, summary,
+                    description, author, version, category_name, category_id, downloads,
+                    endorsements, picture_url, page_url, status, adult, requirements_json,
+                    dlc_requirements_json, updated_at, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    game_numeric_id=excluded.game_numeric_id,
+                    name=excluded.name,
+                    summary=excluded.summary,
+                    description=excluded.description,
+                    author=excluded.author,
+                    version=excluded.version,
+                    category_name=excluded.category_name,
+                    category_id=excluded.category_id,
+                    downloads=excluded.downloads,
+                    endorsements=excluded.endorsements,
+                    picture_url=excluded.picture_url,
+                    page_url=excluded.page_url,
+                    status=excluded.status,
+                    adult=excluded.adult,
+                    requirements_json=excluded.requirements_json,
+                    dlc_requirements_json=excluded.dlc_requirements_json,
+                    updated_at=excluded.updated_at,
+                    fetched_at=excluded.fetched_at
+                """,
+                (
+                    m.id,
+                    m.provider,
+                    m.game_domain,
+                    int(m.game_numeric_id),
+                    int(m.mod_id),
+                    m.name,
+                    m.summary,
+                    m.description,
+                    m.author,
+                    m.version,
+                    m.category_name,
+                    int(m.category_id),
+                    int(m.downloads),
+                    int(m.endorsements),
+                    m.picture_url,
+                    m.page_url,
+                    m.status,
+                    int(m.adult),
+                    m.requirements_json,
+                    m.dlc_requirements_json,
+                    m.updated_at,
+                    m.fetched_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_external_mod(self, ext_mod_id: str) -> Optional[ExternalMod]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM external_mods WHERE id = ?", (ext_mod_id,)).fetchone()
+            return self._row_to_ext_mod(r) if r else None
+
+    def list_external_mods(
+        self,
+        game_domain: str = "",
+        query: str = "",
+        category: str = "",
+        sort_by: str = "endorsements",
+    ) -> List[ExternalMod]:
+        clauses: List[str] = []
+        params: List[object] = []
+        if game_domain:
+            clauses.append("game_domain = ?")
+            params.append(game_domain.lower())
+        if query:
+            clauses.append("(name LIKE ? OR summary LIKE ? OR author LIKE ?)")
+            like = f"%{query.strip()}%"
+            params.extend([like, like, like])
+        if category and category.lower() != "all":
+            clauses.append("category_name = ?")
+            params.append(category)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = {
+            "endorsements": "endorsements DESC, downloads DESC",
+            "downloads": "downloads DESC, endorsements DESC",
+            "updated": "updated_at DESC",
+            "name": "name COLLATE NOCASE ASC",
+        }.get(sort_by, "endorsements DESC")
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM external_mods {where} ORDER BY {order}", params).fetchall()
+            return [self._row_to_ext_mod(r) for r in rows]
+
+    def upsert_external_mod_file(self, f: ExternalModFile) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO external_mod_files (
+                    id, external_mod_id, file_id, name, version, category,
+                    size_bytes, uploaded_at, description, changelog_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    version=excluded.version,
+                    category=excluded.category,
+                    size_bytes=excluded.size_bytes,
+                    uploaded_at=excluded.uploaded_at,
+                    description=excluded.description,
+                    changelog_json=excluded.changelog_json
+                """,
+                (
+                    f.id,
+                    f.external_mod_id,
+                    int(f.file_id),
+                    f.name,
+                    f.version,
+                    f.category,
+                    int(f.size_bytes),
+                    f.uploaded_at,
+                    f.description,
+                    f.changelog_json,
+                ),
+            )
+            self._conn.commit()
+
+    def list_external_mod_files(self, external_mod_id: str) -> List[ExternalModFile]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM external_mod_files WHERE external_mod_id = ? ORDER BY uploaded_at DESC, file_id DESC",
+                (external_mod_id,),
+            ).fetchall()
+            return [
+                ExternalModFile(
+                    id=r["id"],
+                    external_mod_id=r["external_mod_id"],
+                    file_id=int(r["file_id"]),
+                    name=r["name"],
+                    version=r["version"],
+                    category=r["category"],
+                    size_bytes=int(r["size_bytes"]),
+                    uploaded_at=r["uploaded_at"],
+                    description=r["description"],
+                    changelog_json=r["changelog_json"],
+                )
+                for r in rows
+            ]
+
+    # ---------------- MOD DEPENDENCIES ----------------
+    def upsert_mod_dependency(self, dep: ModDependencyRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO mod_dependencies (
+                    id, game_id, dep_id, name, status, detected_version,
+                    detected_path, official_url, notes, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, dep_id) DO UPDATE SET
+                    name=excluded.name,
+                    status=excluded.status,
+                    detected_version=excluded.detected_version,
+                    detected_path=excluded.detected_path,
+                    official_url=excluded.official_url,
+                    notes=excluded.notes,
+                    checked_at=excluded.checked_at
+                """,
+                (
+                    dep.id or new_id(),
+                    dep.game_id,
+                    dep.dep_id,
+                    dep.name,
+                    dep.status,
+                    dep.detected_version,
+                    dep.detected_path,
+                    dep.official_url,
+                    dep.notes,
+                    dep.checked_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_mod_dependencies(self, game_id: str) -> List[ModDependencyRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM mod_dependencies WHERE game_id = ? ORDER BY name COLLATE NOCASE",
+                (game_id,),
+            ).fetchall()
+            return [
+                ModDependencyRecord(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    dep_id=r["dep_id"],
+                    name=r["name"],
+                    status=r["status"],
+                    detected_version=r["detected_version"],
+                    detected_path=r["detected_path"],
+                    official_url=r["official_url"],
+                    notes=r["notes"],
+                    checked_at=r["checked_at"],
+                )
+                for r in rows
+            ]
+
+    # ---------------- MOD INSTALL HISTORY ----------------
+    @staticmethod
+    def _row_to_install(r: sqlite3.Row) -> ModInstallRecord:
+        return ModInstallRecord(
+            id=r["id"],
+            game_id=r["game_id"],
+            local_mod_id=r["local_mod_id"],
+            external_mod_id=r["external_mod_id"],
+            mod_name=r["mod_name"],
+            version=r["version"],
+            source=r["source"],
+            mod_format=r["mod_format"],
+            target_root=r["target_root"],
+            source_sha256=r["source_sha256"],
+            installed_files_json=r["installed_files_json"],
+            dependencies_json=r["dependencies_json"],
+            status=r["status"],
+            installed_at=r["installed_at"],
+            removed_at=r["removed_at"],
+        )
+
+    def upsert_mod_install(self, rec: ModInstallRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO mod_install_history (
+                    id, game_id, local_mod_id, external_mod_id, mod_name, version,
+                    source, mod_format, target_root, source_sha256,
+                    installed_files_json, dependencies_json, status, installed_at, removed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status=excluded.status,
+                    removed_at=excluded.removed_at,
+                    installed_files_json=excluded.installed_files_json
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.local_mod_id,
+                    rec.external_mod_id,
+                    rec.mod_name,
+                    rec.version,
+                    rec.source,
+                    rec.mod_format,
+                    rec.target_root,
+                    rec.source_sha256,
+                    rec.installed_files_json,
+                    rec.dependencies_json,
+                    rec.status,
+                    rec.installed_at or now_iso(),
+                    rec.removed_at,
+                ),
+            )
+            self._conn.commit()
+
+    def get_mod_install(self, install_id: str) -> Optional[ModInstallRecord]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM mod_install_history WHERE id = ?", (install_id,)).fetchone()
+            return self._row_to_install(r) if r else None
+
+    def list_mod_installs(self, game_id: str) -> List[ModInstallRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM mod_install_history WHERE game_id = ? ORDER BY installed_at DESC, rowid DESC",
+                (game_id,),
+            ).fetchall()
+            return [self._row_to_install(r) for r in rows]
+
+    # ---------------- MOD PROVENANCE ----------------
+    def insert_mod_provenance(self, rec: ModProvenanceRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO mod_provenance (
+                    id, game_id, item_kind, item_id, compat_status, evidence_stage, notes, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id or new_id(),
+                    rec.game_id,
+                    rec.item_kind,
+                    rec.item_id,
+                    rec.compat_status,
+                    rec.evidence_stage,
+                    rec.notes,
+                    rec.recorded_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_mod_provenance(self, game_id: str, item_id: Optional[str] = None) -> List[ModProvenanceRecord]:
+        with self._lock:
+            if item_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM mod_provenance WHERE game_id = ? AND item_id = ? ORDER BY recorded_at DESC",
+                    (game_id, item_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM mod_provenance WHERE game_id = ? ORDER BY recorded_at DESC",
+                    (game_id,),
+                ).fetchall()
+            return [
+                ModProvenanceRecord(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    item_kind=r["item_kind"],
+                    item_id=r["item_id"],
+                    compat_status=r["compat_status"],
+                    evidence_stage=r["evidence_stage"],
+                    notes=r["notes"],
+                    recorded_at=r["recorded_at"],
+                )
+                for r in rows
+            ]
+
+    # ---------------- EXTERNAL TRAINER ENTRIES ----------------
+    @staticmethod
+    def _row_to_ext_trainer(r: sqlite3.Row) -> ExternalTrainerEntry:
+        return ExternalTrainerEntry(
+            id=r["id"],
+            canonical_key=r["canonical_key"],
+            game_title=r["game_title"],
+            game_appid=r["game_appid"],
+            name=r["name"],
+            author=r["author"],
+            version=r["version"],
+            integration_mode=r["integration_mode"],
+            file_size=int(r["file_size"]),
+            file_sha256=r["file_sha256"],
+            sources_json=r["sources_json"],
+            page_url=r["page_url"],
+            local_path=r["local_path"],
+            compat_level=r["compat_level"],
+            security_risk=r["security_risk"],
+            inspection_json=r["inspection_json"],
+            features_json=r["features_json"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    def upsert_external_trainer(self, entry: ExternalTrainerEntry) -> None:
+        ts = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO external_trainer_entries (
+                    id, canonical_key, game_title, game_appid, name, author, version,
+                    integration_mode, file_size, file_sha256, sources_json, page_url,
+                    local_path, compat_level, security_risk, inspection_json,
+                    features_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(canonical_key) DO UPDATE SET
+                    game_title=excluded.game_title,
+                    game_appid=excluded.game_appid,
+                    name=excluded.name,
+                    author=excluded.author,
+                    version=excluded.version,
+                    integration_mode=excluded.integration_mode,
+                    file_size=excluded.file_size,
+                    file_sha256=CASE WHEN excluded.file_sha256 != '' THEN excluded.file_sha256 ELSE external_trainer_entries.file_sha256 END,
+                    sources_json=excluded.sources_json,
+                    page_url=CASE WHEN excluded.page_url != '' THEN excluded.page_url ELSE external_trainer_entries.page_url END,
+                    local_path=CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE external_trainer_entries.local_path END,
+                    compat_level=excluded.compat_level,
+                    security_risk=excluded.security_risk,
+                    inspection_json=excluded.inspection_json,
+                    features_json=excluded.features_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    entry.id or new_id(),
+                    entry.canonical_key,
+                    entry.game_title,
+                    entry.game_appid,
+                    entry.name,
+                    entry.author,
+                    entry.version,
+                    entry.integration_mode,
+                    int(entry.file_size),
+                    entry.file_sha256,
+                    entry.sources_json,
+                    entry.page_url,
+                    entry.local_path,
+                    entry.compat_level,
+                    entry.security_risk,
+                    entry.inspection_json,
+                    entry.features_json,
+                    entry.created_at or ts,
+                    entry.updated_at or ts,
+                ),
+            )
+            self._conn.commit()
+
+    def get_external_trainer(self, entry_id: str) -> Optional[ExternalTrainerEntry]:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM external_trainer_entries WHERE id = ? OR canonical_key = ?",
+                (entry_id, entry_id),
+            ).fetchone()
+            return self._row_to_ext_trainer(r) if r else None
+
+    def list_external_trainers(self, game_appid: str = "", game_title: str = "") -> List[ExternalTrainerEntry]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM external_trainer_entries ORDER BY updated_at DESC, name COLLATE NOCASE"
+            ).fetchall()
+            items = [self._row_to_ext_trainer(r) for r in rows]
+        if game_appid or game_title:
+            aid = str(game_appid or "").strip()
+            tl = (game_title or "").strip().lower()
+            items = [
+                e for e in items
+                if (aid and e.game_appid == aid)
+                or (tl and (tl in (e.game_title or "").lower() or tl in (e.name or "").lower()))
+            ]
+        return items
+
+    def delete_external_trainer(self, entry_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM external_trainer_entries WHERE id = ?", (entry_id,))
+            self._conn.commit()
+
+    # ---------------- TRAINER FEATURE PREFS ----------------
+    def upsert_trainer_feature_pref(self, pref: TrainerFeaturePref) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO trainer_feature_prefs (
+                    id, game_id, trainer_id, feature_id, pinned, favorite, custom_hotkey, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, trainer_id, feature_id) DO UPDATE SET
+                    pinned=excluded.pinned,
+                    favorite=excluded.favorite,
+                    custom_hotkey=excluded.custom_hotkey,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    pref.id or new_id(),
+                    pref.game_id,
+                    pref.trainer_id,
+                    pref.feature_id,
+                    int(bool(pref.pinned)),
+                    int(bool(pref.favorite)),
+                    pref.custom_hotkey,
+                    pref.updated_at or now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def list_trainer_feature_prefs(self, game_id: str, trainer_id: str = "") -> List[TrainerFeaturePref]:
+        with self._lock:
+            if trainer_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM trainer_feature_prefs WHERE game_id = ? AND trainer_id = ?",
+                    (game_id, trainer_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM trainer_feature_prefs WHERE game_id = ?",
+                    (game_id,),
+                ).fetchall()
+            return [
+                TrainerFeaturePref(
+                    id=r["id"],
+                    game_id=r["game_id"],
+                    trainer_id=r["trainer_id"],
+                    feature_id=r["feature_id"],
+                    pinned=bool(r["pinned"]),
+                    favorite=bool(r["favorite"]),
+                    custom_hotkey=r["custom_hotkey"],
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
+
     # ---------------- JSON BACKUP / RESTORE ----------------
     def export_backup_json(self, output_path: Path) -> None:
         tables = [
@@ -1780,8 +2412,15 @@ class Database:
             "import_audits",
             "trusted_keys",
             "extraction_records",
+            "external_mods",
+            "external_mod_files",
+            "mod_dependencies",
+            "mod_install_history",
+            "mod_provenance",
+            "external_trainer_entries",
+            "trainer_feature_prefs",
         ]
-        dump: dict = {"schema_version": 4, "exported_at": now_iso(), "tables": {}}
+        dump: dict = {"schema_version": 6, "exported_at": now_iso(), "tables": {}}
         with self._lock:
             for t in tables:
                 rows = self._conn.execute(f"SELECT * FROM {t}").fetchall()
@@ -1814,6 +2453,13 @@ class Database:
             "import_audits",
             "trusted_keys",
             "extraction_records",
+            "external_mods",
+            "external_mod_files",
+            "mod_dependencies",
+            "mod_install_history",
+            "mod_provenance",
+            "external_trainer_entries",
+            "trainer_feature_prefs",
         ]
         total = 0
         with self._lock:

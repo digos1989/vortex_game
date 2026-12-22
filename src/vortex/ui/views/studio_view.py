@@ -43,6 +43,7 @@ from ...studio.mod_generator import ModGenerator
 from ...studio.trainer_generator import TrainerGenerator
 from ..theme import TOKENS
 from ..widgets.ui_kit import PageHeader
+from .scanner_panel import ScannerPanel
 
 
 class StudioView(QWidget):
@@ -124,6 +125,9 @@ class StudioView(QWidget):
         self.tabs.addTab(self._build_research_tab(), "")
         self.tabs.addTab(self._build_generators_tab(), "")
         self.tabs.addTab(self._build_security_tab(), "")
+        self.scanner_panel = ScannerPanel(self.engine)
+        self.scanner_panel.status_toast.connect(self.status_toast.emit)
+        self.tabs.addTab(self.scanner_panel, "")
         root.addWidget(self.tabs, 1)
 
         self.retranslate_ui()
@@ -335,6 +339,8 @@ class StudioView(QWidget):
         self.tabs.setTabText(2, tr("studio.tab_research"))
         self.tabs.setTabText(3, tr("studio.tab_generators"))
         self.tabs.setTabText(4, tr("studio.tab_security"))
+        self.tabs.setTabText(5, tr("studio.tab_scanner"))
+        self.scanner_panel.retranslate_ui()
 
         self.report_title_lbl.setText(tr("studio.report_title"))
         self.opps_title_lbl.setText(tr("studio.opps_title"))
@@ -442,6 +448,7 @@ class StudioView(QWidget):
             self.opps_table.setRowCount(0)
         self._refresh_discoveries(g.id)
         self._refresh_generated_mods(g.id)
+        self.scanner_panel.set_game_id(g.id)
 
     def _run_full_analysis(self) -> None:
         g = self._selected_game()

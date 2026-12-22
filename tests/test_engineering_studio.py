@@ -355,7 +355,7 @@ def test_studio_ui_and_locale_parity(tmp_path: Path):
     win = MainWindow(cfg, db)
     win.navigate("studio")
     app.processEvents()
-    assert win.studio_view.tabs.count() == 5
+    assert win.studio_view.tabs.count() == 6
     for idx in range(win.studio_view.tabs.count()):
         win.studio_view.tabs.setCurrentIndex(idx)
         app.processEvents()

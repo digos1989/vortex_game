@@ -24,13 +24,17 @@ from ..core.models import TelemetrySample
 from ..localization import get_language_manager, tr
 from ..services.catalog_manager import CatalogManager
 from ..services.compatibility import CompatibilityEngine
+from ..services.dependency_manager import DependencyManager
 from ..services.game_scanner import scan_and_merge_library
 from ..services.lan_remote import LanRemoteServer
 from ..services.mod_manager import ModManager
+from ..services.nexus_client import NexusCredentialStore, NexusModsClient
 from ..services.save_manager import SaveManager
+from ..services.smart_installer import SmartModInstaller
 from ..services.telemetry import TelemetryService
 from ..services.trainer_engine import TrainerEngine
 from ..services.trainer_runtime import TrainerRuntimeController
+from ..runtime import TrainerPackageInspector, UniversalTrainerCatalog, VortexTrainerBridge
 from ..studio import (
     ContentImportInspector,
     GameAnalyzer,
@@ -94,6 +98,17 @@ class MainWindow(QMainWindow):
         self.runtime = TrainerRuntimeController(self.db, self.engine, self.compat_engine, self.catalog_mgr, parent=self)
         self.save_mgr = SaveManager(self.db)
         self.mod_mgr = ModManager(self.db)
+        self.dep_mgr = DependencyManager(self.db)
+        self.nexus_creds = NexusCredentialStore()
+        self.nexus_client = NexusModsClient(self.db, cred_store=self.nexus_creds, parent=self)
+        self.installer = SmartModInstaller(self.db, self.mod_mgr, self.dep_mgr)
+        self.trainer_inspector = TrainerPackageInspector(self.db, keystore=self.keystore)
+        self.trainer_bridge = VortexTrainerBridge(
+            self.db, self.engine, self.runtime, self.compat_engine, self.catalog_mgr, parent=self
+        )
+        self.universal_catalog = UniversalTrainerCatalog(
+            self.db, self.catalog_mgr, nexus_client=self.nexus_client
+        )
         self.game_analyzer = GameAnalyzer(self.db)
         self.file_analyzer = GameFileAnalyzer(self.db)
         self.discovery_svc = ModDiscoveryService()
@@ -209,6 +224,13 @@ class MainWindow(QMainWindow):
             catalog_mgr=self.catalog_mgr,
             compat_engine=self.compat_engine,
             runtime=self.runtime,
+            nexus_client=self.nexus_client,
+            dep_mgr=self.dep_mgr,
+            installer=self.installer,
+            file_analyzer=self.file_analyzer,
+            bridge=self.trainer_bridge,
+            universal_catalog=self.universal_catalog,
+            inspector=self.trainer_inspector,
         )
         self.studio_view = StudioView(
             self.db,
@@ -263,6 +285,7 @@ class MainWindow(QMainWindow):
         self.game_view.hotkeys_refresh_requested.connect(self._register_hotkeys)
         self.game_view.status_toast.connect(self.toast.show_message)
         self.game_view.back_requested.connect(lambda: self.navigate("library"))
+        self.game_view.studio_requested.connect(self._open_in_studio)
 
         self.monitor_view.attach_requested.connect(self._attach_from_monitor)
         self.monitor_view.status_toast.connect(self.toast.show_message)
@@ -366,9 +389,17 @@ class MainWindow(QMainWindow):
 
     def _open_game(self, game_id: str) -> None:
         self.game_view.load_game(game_id)
+        self.studio_view.scanner_panel.set_game_id(game_id)
         self.config.last_selected_game_id = game_id
         self.config.save()
         self.navigate("game")
+
+    def _open_in_studio(self, game_id: str) -> None:
+        self.navigate("studio")
+        idx = self.studio_view.game_combo.findData(game_id)
+        if idx >= 0:
+            self.studio_view.game_combo.setCurrentIndex(idx)
+        self.studio_view.scanner_panel.set_game_id(game_id)
 
     def _scan_games(self) -> None:
         added, updated = scan_and_merge_library(self.db, self.config)
@@ -478,7 +509,8 @@ class MainWindow(QMainWindow):
         self.hotkeys.unregister_all()
         self.remote.stop()
         self.telemetry.stop()
-        self.runtime.detach_and_restore(self.game_view.game)
+        self.trainer_bridge.set_window_closing(True)
+        self.trainer_bridge.shutdown()
         self.engine.shutdown()
         self.overlay.hide()
         self.hud.hide()

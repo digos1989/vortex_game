@@ -356,3 +356,123 @@ class ExtractionRecord:
     origin: str = "local_game_install"
     limitations: str = ""
     extracted_at: str = ""
+
+
+@dataclass
+class ExternalMod:
+    id: str  # "{provider}:{game_domain}:{mod_id}"
+    provider: str = "nexus"
+    game_domain: str = ""
+    game_numeric_id: int = 0
+    mod_id: int = 0
+    name: str = ""
+    summary: str = ""
+    description: str = ""
+    author: str = ""
+    version: str = ""
+    category_name: str = ""
+    category_id: int = 0
+    downloads: int = 0
+    endorsements: int = 0
+    picture_url: str = ""
+    page_url: str = ""
+    status: str = "published"
+    adult: bool = False
+    requirements_json: str = "[]"
+    dlc_requirements_json: str = "[]"
+    updated_at: str = ""
+    fetched_at: str = ""
+
+
+@dataclass
+class ExternalModFile:
+    id: str  # "{external_mod_id}:{file_id}"
+    external_mod_id: str = ""
+    file_id: int = 0
+    name: str = ""
+    version: str = ""
+    category: str = ""
+    size_bytes: int = 0
+    uploaded_at: str = ""
+    description: str = ""
+    changelog_json: str = "[]"
+
+
+@dataclass
+class ModDependencyRecord:
+    id: str
+    game_id: str
+    dep_id: str
+    name: str
+    status: str = "missing"  # installed | missing | outdated | optional
+    detected_version: str = ""
+    detected_path: str = ""
+    official_url: str = ""
+    notes: str = ""
+    checked_at: str = ""
+
+
+@dataclass
+class ModInstallRecord:
+    id: str
+    game_id: str
+    local_mod_id: str = ""
+    external_mod_id: str = ""
+    mod_name: str = ""
+    version: str = ""
+    source: str = "manual_import"  # nexus | manual_import | studio_generated
+    mod_format: str = "zip_mod"
+    target_root: str = ""
+    source_sha256: str = ""
+    installed_files_json: str = "{}"  # rel_path -> {"original_sha256": ..., "installed_sha256": ...}
+    dependencies_json: str = "[]"
+    status: str = "installed"  # installed | removed | failed
+    installed_at: str = ""
+    removed_at: str = ""
+
+
+@dataclass
+class ModProvenanceRecord:
+    id: str
+    game_id: str
+    item_kind: str = "mod"  # mod | trainer
+    item_id: str = ""
+    compat_status: str = "unconfirmed"
+    evidence_stage: str = "static_analysis"  # static_analysis | fixture_test | isolated_env | real_install | in_game_verified
+    notes: str = ""
+    recorded_at: str = ""
+
+
+@dataclass
+class ExternalTrainerEntry:
+    id: str
+    canonical_key: str
+    game_title: str = ""
+    game_appid: str = ""
+    name: str = ""
+    author: str = ""
+    version: str = ""
+    integration_mode: str = "classified_only"  # native_api | script_adapter | table_parser | managed_external | classified_only
+    file_size: int = 0
+    file_sha256: str = ""
+    sources_json: str = "[]"  # list of {"source": ..., "url": ...}
+    page_url: str = ""
+    local_path: str = ""
+    compat_level: str = "author_declared"  # author_declared | analyzed | lab_validated | real_game_validated
+    security_risk: str = "medium"  # low | medium | high | blocked
+    inspection_json: str = "{}"
+    features_json: str = "[]"
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass
+class TrainerFeaturePref:
+    id: str
+    game_id: str
+    trainer_id: str
+    feature_id: str
+    pinned: bool = False
+    favorite: bool = False
+    custom_hotkey: str = ""
+    updated_at: str = ""

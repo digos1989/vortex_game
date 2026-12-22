@@ -190,7 +190,7 @@ class DashboardView(QWidget):
         self.qa_remote = _QuickActionCard("remote", TOKENS["info"])
         self.qa_settings = _QuickActionCard("settings", TOKENS["violet_secondary"])
 
-        self.qa_scanner.clicked.connect(lambda: self.navigate_requested.emit("game"))
+        self.qa_scanner.clicked.connect(lambda: self.navigate_requested.emit("studio"))
         self.qa_monitor.clicked.connect(lambda: self.navigate_requested.emit("monitor"))
         self.qa_remote.clicked.connect(lambda: self.navigate_requested.emit("remote"))
         self.qa_settings.clicked.connect(lambda: self.navigate_requested.emit("settings"))

@@ -36,6 +36,8 @@ def main() -> int:
         f"{LOCALES};localization/locales",
         "--add-data",
         f"{DATA_DIR};data",
+        "--add-data",
+        f"{SRC / 'vortex' / 'runtime' / 'ipc_worker_sample.py'};runtime",
         "--exclude-module",
         "tkinter",
         "--exclude-module",

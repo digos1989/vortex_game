@@ -104,6 +104,17 @@ Armazenado em `%LOCALAPPDATA%\Vortex\vortex.db` (ou `.\data\vortex.db` em modo p
 - `trusted_keys` — chaves públicas **Ed25519 (`cryptography`)** confiáveis com suporte a revogação (`revoked`, `revoked_reason`) e separação `official` vs `local_studio`.
 - `extraction_records` — proveniência de recursos abertos extraídos pelo `GameFileAnalyzer` (hash original/saída, ferramenta, licença, origem, limitações).
 
+### Tabelas da Integração Nexus Mods & Instalador Inteligente (Migração Incremental v5 — 27 Tabelas)
+- `external_mods` — cache offline de mods consultados na API oficial Nexus GraphQL v2.
+- `external_mod_files` — arquivos, versões, tamanhos e changelogs associados a cada mod externo.
+- `mod_dependencies` — ecossistema detectado por jogo (`Forger Patch Manager`, `AnvilToolkit`, `Resorep`, `Ultimate ASI Loader`, `ACOdyssey.ini`, `ScriptHookRDR2`, `system.xml`).
+- `mod_install_history` — histórico auditável de instalações, hashes originais/instalados, destino e rollback.
+- `mod_provenance` — separação explícita entre `evidence_stage` (ex.: `real_install`) e `compat_status` (ex.: `unconfirmed`).
+
+### Tabelas do Unified Trainer Runtime (Migração Incremental v6 — 29 Tabelas)
+- `external_trainer_entries` — catálogo universal multi-fonte com chave canônica de deduplicação estrita (`sha256` ou `(nome, autor, versão, tamanho)`).
+- `trainer_feature_prefs` — preferências por recurso (`pinned`, `favorite`, `custom_hotkey`) persistidas por jogo/trainer.
+
 ## 3. Contratos Win32 Críticos (x64)
 
 - Todas as funções `ctypes.WinDLL` (`kernel32`, `user32`, `version`) declaram explicitamente `argtypes` e `restype` (`c_void_p`, `c_size_t`, `wintypes.HANDLE`, `wintypes.DWORD`) para impedir truncamento de ponteiros de 64 bits.
