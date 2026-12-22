@@ -1,4 +1,5 @@
 """VORTEX Unified Trainer Runtime package exports."""
+from .aco_adapter import ACOdysseyTrainerAdapter
 from .adapters import IsolatedIpcWorkerAdapter, ManagedExternalExeAdapter, NativeVortexAdapter
 from .bridge import VortexTrainerBridge
 from .inspector import TrainerPackageInspector
@@ -36,6 +37,7 @@ from .universal_catalog import (
 )
 
 __all__ = [
+    "ACOdysseyTrainerAdapter",
     "ALL_RUNTIME_STATES",
     "BaseTrainerAdapter",
     "EVIDENCE_ANALYZED",

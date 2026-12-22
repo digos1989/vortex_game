@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..core.database import Database, new_id, now_iso
 from ..core.models import ExecutionRecord, Game, TrainerFeaturePref
@@ -12,6 +12,8 @@ from ..services.catalog_manager import CatalogManager
 from ..services.compatibility import CompatibilityEngine
 from ..services.trainer_engine import TrainerEngine
 from ..services.trainer_runtime import TrainerRuntimeController
+from ..win32.process import find_process_for_game
+from .aco_adapter import ACOdysseyTrainerAdapter
 from .adapters import IsolatedIpcWorkerAdapter, ManagedExternalExeAdapter, NativeVortexAdapter
 from .protocol import (
     BaseTrainerAdapter,
@@ -32,6 +34,7 @@ class VortexTrainerBridge(QObject):
     features_changed = Signal(list)  # List[TrainerFeature]
     feature_state_changed = Signal(str, str, str)  # (feature_id, state, message)
     runtime_log = Signal(str, str)  # (level, message)
+    process_detected = Signal(int, str)  # (pid, exe_name) or (0, "") when exited
 
     def __init__(
         self,
@@ -52,6 +55,9 @@ class VortexTrainerBridge(QObject):
         self._adapter: BaseTrainerAdapter = self._native_adapter
         self._game: Optional[Game] = None
         self._closing: bool = False
+        self._last_mon_pid: int = 0
+        self._proc_timer = QTimer(self)
+        self._proc_timer.timeout.connect(self._poll_game_process)
 
     @property
     def active_adapter(self) -> BaseTrainerAdapter:
@@ -91,6 +97,66 @@ class VortexTrainerBridge(QObject):
         ok, msg = self._native_adapter.initialize(game, {"trainer_id": trainer_id})
         self._emit_sync()
         return ok, msg
+
+    def load_aco_adapter(self, game: Game, ini_path: Optional[Path] = None) -> Tuple[bool, str]:
+        if self._adapter is not self._native_adapter:
+            self._adapter.shutdown()
+        self._game = game
+        aco = ACOdysseyTrainerAdapter(ini_path=ini_path)
+        ok, msg = aco.initialize(game, {"ini_path": str(ini_path)} if ini_path else None)
+        self._adapter = aco
+        self._audit("aco_init", ok, msg)
+        self._emit_sync()
+        return ok, msg
+
+    def start_process_monitor(self, interval_ms: int = 2000) -> None:
+        self._proc_timer.setInterval(max(500, int(interval_ms)))
+        if not self._proc_timer.isActive():
+            self._proc_timer.start()
+
+    def stop_process_monitor(self) -> None:
+        self._proc_timer.stop()
+
+    def _poll_game_process(self) -> None:
+        if not self._game or self._closing:
+            return
+        found = find_process_for_game(self._game)
+        new_pid = found.pid if found else 0
+        new_exe = found.name if found else ""
+        if new_pid != self._last_mon_pid:
+            self._last_mon_pid = new_pid
+            self.process_detected.emit(new_pid, new_exe)
+
+    def get_active_trainer_info(self) -> Dict[str, object]:
+        st = self._adapter.get_status()
+        author = "VORTEX"
+        origin = "local"
+        if isinstance(self._adapter, NativeVortexAdapter) and self._adapter._trainer_pkg:
+            author = self._adapter._trainer_pkg.creator
+            origin = self._adapter._trainer_pkg.source_id
+        elif isinstance(self._adapter, ACOdysseyTrainerAdapter):
+            author = "VORTEX ACO Adapter"
+            origin = "Anvil / ACOdyssey.ini"
+        elif isinstance(self._adapter, IsolatedIpcWorkerAdapter):
+            author = "Isolated IPC Worker"
+            origin = "Local Subprocess"
+        elif isinstance(self._adapter, ManagedExternalExeAdapter):
+            author = "External Executable"
+            origin = "Managed External"
+        return {
+            "name": st.trainer_name,
+            "author": author,
+            "version": st.trainer_version or "—",
+            "origin": origin,
+            "integration_mode": st.integration_mode,
+            "compat_status": st.compat_status,
+            "compat_level": st.compat_level,
+            "state": st.state,
+            "pid": st.pid,
+            "external_pid": st.external_pid,
+            "exe_name": st.exe_name,
+            "message": st.message,
+        }
 
     def load_ipc_trainer(
         self,
@@ -268,6 +334,7 @@ class VortexTrainerBridge(QObject):
 
     def shutdown(self) -> None:
         self._closing = True
+        self._proc_timer.stop()
         if self._adapter is not self._native_adapter:
             self._adapter.shutdown()
             self._adapter = self._native_adapter

@@ -19,6 +19,7 @@ from ..win32.pe_info import (
     detect_unity_framework,
     discover_primary_exe,
     read_pe_versions,
+    read_steam_buildid,
 )
 
 logger = get_logger("services.compatibility")
@@ -92,9 +93,13 @@ class CompatibilityEngine:
             return existing
 
         file_ver, prod_ver = read_pe_versions(exe_path) if exe_path else ("", "")
+        if not file_ver and not prod_ver and game.platform.lower() == "steam" and game.platform_id:
+            build_id = read_steam_buildid(game.install_dir, str(game.platform_id))
+            if build_id:
+                file_ver = f"build-{build_id}"
         exe_sha = ""
-        # Avoid blocking UI on multi-hundred-MB binaries if > 250 MB; skip full hash only when huge
-        if exe_path and os.path.isfile(exe_path) and exe_size <= 250 * 1024 * 1024:
+        # Support up to 512 MB binaries so commercial games like ACO (273 MB) get real SHA-256 hashes
+        if exe_path and os.path.isfile(exe_path) and exe_size <= 512 * 1024 * 1024:
             exe_sha = compute_file_sha256(exe_path)
 
         fw_info = detect_unity_framework(game.install_dir)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import re
 import sys
 from ctypes import wintypes
 from pathlib import Path
@@ -112,8 +113,30 @@ def compute_file_sha256(file_path: Path | str, chunk_size: int = 1024 * 1024) ->
         return ""
 
 
+def read_steam_buildid(install_dir: Path | str, steam_appid: str) -> str:
+    """Read Steam 'buildid' from appmanifest_<appid>.acf next to steamapps/common/<game>."""
+    if not install_dir or not steam_appid:
+        return ""
+    try:
+        root = Path(install_dir).resolve()
+        # Typical layout: <library>/steamapps/common/<GameDir>
+        candidates = [
+            root.parents[1] / f"appmanifest_{steam_appid}.acf" if len(root.parents) >= 2 else None,
+            root.parent / f"appmanifest_{steam_appid}.acf" if len(root.parents) >= 1 else None,
+        ]
+        for acf in candidates:
+            if acf and acf.is_file():
+                txt = acf.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r'"buildid"\s+"(\d+)"', txt)
+                if m:
+                    return m.group(1)
+    except OSError as exc:
+        logger.debug("read_steam_buildid failed for %s: %s", install_dir, exc)
+    return ""
+
+
 def detect_unity_framework(install_dir: Path | str) -> Dict[str, str]:
-    """Detect engine family (unity/unreal/native) and installed Unity mod frameworks."""
+    """Detect engine family (unity/unreal/anvil/rage/native) and installed mod frameworks."""
     result = {"engine_type": "", "mod_framework": ""}
     if not install_dir:
         return result
@@ -126,6 +149,10 @@ def detect_unity_framework(install_dir: Path | str) -> Dict[str, str]:
             result["engine_type"] = "unity"
         elif (root / "Engine" / "Binaries").is_dir():
             result["engine_type"] = "unreal"
+        elif (root / "DataPC.forge").is_file() or any(root.glob("*.forge")):
+            result["engine_type"] = "anvil"
+        elif (root / "RDR2.exe").is_file() or (root / "common_0.rpf").is_file():
+            result["engine_type"] = "rage"
         else:
             result["engine_type"] = "native"
 
@@ -133,6 +160,10 @@ def detect_unity_framework(install_dir: Path | str) -> Dict[str, str]:
             result["mod_framework"] = "BepInEx"
         elif (root / "MelonLoader").is_dir():
             result["mod_framework"] = "MelonLoader"
+        elif (root / "ForgerPatches").is_dir():
+            result["mod_framework"] = "Forger"
+        elif (root / "AnvilToolkit.exe").is_file():
+            result["mod_framework"] = "AnvilToolkit"
     except OSError as exc:
         logger.debug("detect_unity_framework failed for %s: %s", root, exc)
     return result

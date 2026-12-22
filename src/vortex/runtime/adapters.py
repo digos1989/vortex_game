@@ -547,6 +547,7 @@ class ManagedExternalExeAdapter(BaseTrainerAdapter):
         self._state: str = STATE_WAITING_GAME
         self._last_msg: str = ""
         self._extra_args: List[str] = []
+        self._hotkey_profile: List[Dict[str, Any]] = []
 
     def initialize(self, game: Game, config: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
         cfg = config or {}
@@ -589,6 +590,8 @@ class ManagedExternalExeAdapter(BaseTrainerAdapter):
         self._expected_sha256 = actual_sha
         self._trainer_name = str(cfg.get("trainer_name", p.stem))
         self._extra_args = [str(a) for a in cfg.get("launch_args", [])]
+        raw_hk = cfg.get("hotkey_profile", [])
+        self._hotkey_profile = [h for h in raw_hk if isinstance(h, dict)] if isinstance(raw_hk, list) else []
 
         try:
             self._proc = subprocess.Popen(
@@ -630,8 +633,9 @@ class ManagedExternalExeAdapter(BaseTrainerAdapter):
         )
 
     def get_features(self) -> List[TrainerFeature]:
-        # Honest: closed external EXEs do NOT expose verifiable internal feature states
-        return [
+        # Honest: closed external EXEs do NOT expose verifiable internal feature states.
+        # Declared hotkeys from an optional profile are shown strictly as readonly reference metadata.
+        feats: List[TrainerFeature] = [
             TrainerFeature(
                 feature_id="ext_process_info",
                 name=self._trainer_name or "External Trainer Process",
@@ -645,6 +649,23 @@ class ManagedExternalExeAdapter(BaseTrainerAdapter):
                 adapter_name=self.adapter_name,
             )
         ]
+        for idx, hk in enumerate(self._hotkey_profile, start=1):
+            feats.append(
+                TrainerFeature(
+                    feature_id=f"ext_hk_{idx}",
+                    name=str(hk.get("name", f"Hotkey {idx}")),
+                    description=str(hk.get("description", "Declared external trainer hotkey (state not readable from closed EXE).")),
+                    category=str(hk.get("category", "General")),
+                    control_type="readonly",
+                    hotkey=str(hk.get("hotkey", "")),
+                    state=STATE_UNSUPPORTED,
+                    availability=STATE_AVAILABLE if self.is_running() else STATE_WAITING_GAME,
+                    compat_level=EVIDENCE_AUTHOR_DECLARED,
+                    origin="managed_external_profile",
+                    adapter_name=self.adapter_name,
+                )
+            )
+        return feats
 
     def enable_feature(self, feature_id: str) -> Tuple[bool, str]:
         return False, "Native toggle control is not supported for closed external executables."

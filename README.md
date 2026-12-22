@@ -54,3 +54,4 @@ Saída: `dist\Vortex\Vortex.exe`.
 - [docs/07_SECURITY_AUDIT.md](docs/07_SECURITY_AUDIT.md) — Matriz de auditoria de segurança (15 vetores auditados e mitigados).
 - [docs/08_NEXUS_MODS_INTEGRATION.md](docs/08_NEXUS_MODS_INTEGRATION.md) — Integração oficial Nexus Mods, Central de 7 abas, DependencyManager e SmartModInstaller (ACO).
 - [docs/09_UNIFIED_TRAINER_RUNTIME.md](docs/09_UNIFIED_TRAINER_RUNTIME.md) — Unified Trainer Runtime & Control Center, adaptadores (nativo/IPC/externo), fontes universais e relatório ACO.
+- [docs/10_REAL_TRAINER_VALIDATION_ACO.md](docs/10_REAL_TRAINER_VALIDATION_ACO.md) — Integração real do `ACOdysseyTrainerAdapter`, Steam BuildID `17083392`, painel Dark Fusion 2 colunas e validação honesta.

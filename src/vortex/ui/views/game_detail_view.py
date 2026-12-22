@@ -56,6 +56,7 @@ from ...core.models import (
 )
 from ...localization import fmt_bytes, fmt_datetime, fmt_int, fmt_playtime, get_language_manager, tr
 from ...runtime import (
+    TrainerFeature,
     TrainerInspectionReport,
     TrainerPackageInspector,
     UniversalTrainerCatalog,
@@ -125,6 +126,12 @@ _STANDARD_CATEGORIES = (
     ("Player", "trainer.cat_player"),
     ("Inventory", "trainer.cat_inventory"),
     ("Stats", "trainer.cat_stats"),
+    ("Performance", "trainer_hub.cat_performance"),
+    ("Graphics", "trainer_hub.cat_graphics"),
+    ("World", "trainer_hub.cat_world"),
+    ("Combat", "trainer_hub.cat_combat"),
+    ("Skills", "trainer_hub.cat_skills"),
+    ("Resources", "trainer_hub.cat_resources"),
     ("Vehicles", "trainer.cat_vehicles"),
     ("Teleport", "trainer.cat_teleport"),
 )
@@ -804,38 +811,68 @@ class GameDetailView(QWidget):
         return w
 
     def _build_trainers_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(0, 8, 0, 0)
+        """2-column Dark Fusion 'Trainer Ativo' workspace inspired by the reference layout."""
+        outer_w = QWidget()
+        split = QHBoxLayout(outer_w)
+        split.setContentsMargins(0, 8, 0, 0)
+        split.setSpacing(14)
+
+        # ---- LEFT MAIN COLUMN (~74%) ----
+        left_w = QWidget()
+        lay = QVBoxLayout(left_w)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        # Unified Runtime Status & Actions Toolbar
+        # Active Trainer Header + Adapter/Engine Selector
+        hdr_card = QFrame()
+        hdr_card.setObjectName("CardElevated")
+        hl = QHBoxLayout(hdr_card)
+        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setSpacing(12)
+        ico = QLabel()
+        ico.setFixedSize(36, 36)
+        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ico.setPixmap(make_icon("trainer", TOKENS["neon_highlight"], 24).pixmap(24, 24))
+        ico.setStyleSheet(
+            f"background: {TOKENS['surface_hover']}; border: 1px solid {TOKENS['purple_primary']}; border-radius: 10px;"
+        )
+        hl.addWidget(ico)
+        tbox = QVBoxLayout()
+        tbox.setSpacing(2)
+        self.trainer_active_title = QLabel()
+        self.trainer_active_title.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {TOKENS['text_primary']};")
+        self.trainer_active_sub = QLabel()
+        self.trainer_active_sub.setObjectName("Aux")
+        tbox.addWidget(self.trainer_active_title)
+        tbox.addWidget(self.trainer_active_sub)
+        hl.addLayout(tbox, 1)
+
+        self.adapter_lbl = QLabel()
+        self.adapter_lbl.setObjectName("Aux")
+        self.adapter_combo = QComboBox()
+        self.adapter_combo.setMinimumWidth(210)
+        self.adapter_combo.currentIndexChanged.connect(self._on_adapter_selected)
+        hl.addWidget(self.adapter_lbl)
+        hl.addWidget(self.adapter_combo)
+        lay.addWidget(hdr_card)
+
+        # Search, Category & Import/Sources Toolbar
         hub_bar = QFrame()
         hub_bar.setObjectName("Card")
         hub_lay = QHBoxLayout(hub_bar)
-        hub_lay.setContentsMargins(12, 8, 12, 8)
+        hub_lay.setContentsMargins(10, 7, 10, 7)
         hub_lay.setSpacing(8)
-        self.rt_prefix_lbl = QLabel()
-        self.rt_prefix_lbl.setObjectName("Aux")
-        self.rt_state_badge = StatusBadge("", "neutral")
-        self.rt_ev_prefix_lbl = QLabel()
-        self.rt_ev_prefix_lbl.setObjectName("Aux")
-        self.rt_ev_badge = StatusBadge("", "info")
         self.trainer_search_edit = QLineEdit()
         self.trainer_search_edit.setMinimumWidth(160)
         self.trainer_search_edit.textChanged.connect(self._on_trainer_search_changed)
         self.trainer_cat_combo = QComboBox()
-        self.trainer_cat_combo.setMinimumWidth(120)
+        self.trainer_cat_combo.setMinimumWidth(130)
         self.trainer_cat_combo.currentIndexChanged.connect(self._on_trainer_cat_changed)
         self.import_trainer_btn = QPushButton()
         self.import_trainer_btn.setObjectName("PrimaryBtn")
         self.import_trainer_btn.clicked.connect(self._open_trainer_import_dialog)
         self.sources_btn = QPushButton()
         self.sources_btn.clicked.connect(self._open_universal_sources_dialog)
-        hub_lay.addWidget(self.rt_prefix_lbl)
-        hub_lay.addWidget(self.rt_state_badge)
-        hub_lay.addWidget(self.rt_ev_prefix_lbl)
-        hub_lay.addWidget(self.rt_ev_badge)
         hub_lay.addWidget(self.trainer_search_edit, 1)
         hub_lay.addWidget(self.trainer_cat_combo)
         hub_lay.addWidget(self.sources_btn)
@@ -900,7 +937,9 @@ class GameDetailView(QWidget):
         lay.addWidget(ps_bar)
 
         # Presets bar
-        bar = QHBoxLayout()
+        self.presets_bar_w = QWidget()
+        bar = QHBoxLayout(self.presets_bar_w)
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
         self.profile_combo = QComboBox()
         self.profile_combo.setMinimumWidth(140)
@@ -910,13 +949,12 @@ class GameDetailView(QWidget):
         self.save_prof_btn.clicked.connect(self._save_profile)
         self.auto_prof_btn = QPushButton()
         self.auto_prof_btn.clicked.connect(self._set_auto_profile)
-
         bar.addWidget(self.profile_combo)
         bar.addWidget(self.apply_prof_btn)
         bar.addWidget(self.save_prof_btn)
         bar.addWidget(self.auto_prof_btn)
         bar.addStretch(1)
-        lay.addLayout(bar)
+        lay.addWidget(self.presets_bar_w)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -928,6 +966,20 @@ class GameDetailView(QWidget):
         self.mods_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self.mods_host)
         lay.addWidget(scroll, 1)
+
+        # Footer disclaimer bar
+        footer = QFrame()
+        footer.setObjectName("Card")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(12, 7, 12, 7)
+        self.trainer_footer_lbl = QLabel()
+        self.trainer_footer_lbl.setObjectName("Aux")
+        self.trainer_more_btn = QPushButton()
+        self.trainer_more_btn.setObjectName("GhostBtn")
+        self.trainer_more_btn.clicked.connect(self._show_active_trainer_details)
+        fl.addWidget(self.trainer_footer_lbl, 1)
+        fl.addWidget(self.trainer_more_btn)
+        lay.addWidget(footer)
 
         # Collapsible Advanced / Creator Tools section
         self.adv_tools_sec = CollapsibleSection(
@@ -959,7 +1011,112 @@ class GameDetailView(QWidget):
         adv_row.addStretch(1)
         self.adv_tools_sec.add_widget(adv_row_w)
         lay.addWidget(self.adv_tools_sec)
-        return w
+
+        split.addWidget(left_w, 1)
+
+        # ---- RIGHT AUXILIARY SIDEBAR (4 Dark Fusion cards) ----
+        side = QFrame()
+        side.setFixedWidth(262)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(10)
+
+        # Card 1: Status do Trainer
+        st_card = QFrame()
+        st_card.setObjectName("CardElevated")
+        st_l = QVBoxLayout(st_card)
+        st_l.setContentsMargins(14, 12, 14, 12)
+        st_l.setSpacing(6)
+        self.side_status_title = QLabel()
+        self.side_status_title.setObjectName("SectionTitle")
+        self.rt_state_badge = StatusBadge("", "neutral")
+        self.rt_ev_badge = StatusBadge("", "info")
+        self.rt_status_desc = QLabel()
+        self.rt_status_desc.setObjectName("Aux")
+        self.rt_status_desc.setWordWrap(True)
+        self.rt_prefix_lbl = QLabel()
+        self.rt_prefix_lbl.setVisible(False)
+        self.rt_ev_prefix_lbl = QLabel()
+        self.rt_ev_prefix_lbl.setVisible(False)
+        st_l.addWidget(self.side_status_title)
+        st_l.addWidget(self.rt_state_badge)
+        st_l.addWidget(self.rt_ev_badge)
+        st_l.addWidget(self.rt_status_desc)
+        sl.addWidget(st_card)
+
+        # Card 2: Atalhos Rápidos
+        hk_card = QFrame()
+        hk_card.setObjectName("Card")
+        hk_l = QVBoxLayout(hk_card)
+        hk_l.setContentsMargins(14, 12, 14, 12)
+        hk_l.setSpacing(6)
+        self.side_hk_title = QLabel()
+        self.side_hk_title.setObjectName("SectionTitle")
+        hk_l.addWidget(self.side_hk_title)
+        self.side_hk_ov_lbl = QLabel()
+        self.side_hk_ov_lbl.setObjectName("Aux")
+        self.side_hk_hud_lbl = QLabel()
+        self.side_hk_hud_lbl.setObjectName("Aux")
+        hk_l.addWidget(self.side_hk_ov_lbl)
+        hk_l.addWidget(self.side_hk_hud_lbl)
+        sl.addWidget(hk_card)
+
+        # Card 3: Informações
+        info_card = QFrame()
+        info_card.setObjectName("Card")
+        in_l = QVBoxLayout(info_card)
+        in_l.setContentsMargins(14, 12, 14, 12)
+        in_l.setSpacing(6)
+        self.side_info_title = QLabel()
+        self.side_info_title.setObjectName("SectionTitle")
+        in_l.addWidget(self.side_info_title)
+        in_form = QFormLayout()
+        in_form.setSpacing(4)
+        self.info_author_k = QLabel()
+        self.info_author_v = QLabel("—")
+        self.info_ver_k = QLabel()
+        self.info_ver_v = QLabel("—")
+        self.info_origin_k = QLabel()
+        self.info_origin_v = QLabel("—")
+        self.info_mode_k = QLabel()
+        self.info_mode_v = QLabel("—")
+        self.info_build_k = QLabel()
+        self.info_build_v = QLabel("—")
+        self.info_compat_k = QLabel()
+        self.info_compat_v = QLabel("—")
+        for lbl_v in (self.info_author_v, self.info_ver_v, self.info_origin_v, self.info_mode_v, self.info_build_v, self.info_compat_v):
+            lbl_v.setStyleSheet(f"color: {TOKENS['text_primary']}; font-weight: 600; font-size: 11px;")
+            lbl_v.setWordWrap(True)
+        in_form.addRow(self.info_author_k, self.info_author_v)
+        in_form.addRow(self.info_ver_k, self.info_ver_v)
+        in_form.addRow(self.info_origin_k, self.info_origin_v)
+        in_form.addRow(self.info_mode_k, self.info_mode_v)
+        in_form.addRow(self.info_build_k, self.info_build_v)
+        in_form.addRow(self.info_compat_k, self.info_compat_v)
+        in_l.addLayout(in_form)
+        self.side_details_btn = QPushButton()
+        self.side_details_btn.clicked.connect(self._show_active_trainer_details)
+        in_l.addWidget(self.side_details_btn)
+        sl.addWidget(info_card)
+
+        # Card 4: Dica
+        tip_card = QFrame()
+        tip_card.setObjectName("Card")
+        tp_l = QVBoxLayout(tip_card)
+        tp_l.setContentsMargins(14, 12, 14, 12)
+        tp_l.setSpacing(6)
+        self.side_tip_title = QLabel()
+        self.side_tip_title.setObjectName("SectionTitle")
+        self.side_tip_body = QLabel()
+        self.side_tip_body.setObjectName("Aux")
+        self.side_tip_body.setWordWrap(True)
+        tp_l.addWidget(self.side_tip_title)
+        tp_l.addWidget(self.side_tip_body)
+        sl.addWidget(tip_card)
+        sl.addStretch(1)
+
+        split.addWidget(side)
+        return outer_w
 
     def _build_saves_tab(self) -> QWidget:
         w = QWidget()
@@ -1287,6 +1444,26 @@ class GameDetailView(QWidget):
         self.import_trainer_btn.setText(tr("trainer_hub.import_btn"))
         self.sources_btn.setText(tr("trainer_hub.sources_btn"))
         self.ext_stop_btn.setText(tr("trainer_hub.ext_stop_btn"))
+        self.trainer_active_title.setText(tr("trainer_hub.active_title"))
+        self.trainer_active_sub.setText(tr("trainer_hub.active_subtitle"))
+        self.adapter_lbl.setText(tr("trainer_hub.adapter_selector_label"))
+        self.trainer_footer_lbl.setText(tr("trainer_hub.footer_note"))
+        self.trainer_more_btn.setText(tr("trainer_hub.more_info"))
+        self.side_status_title.setText(tr("trainer_hub.side_status_title"))
+        self.side_hk_title.setText(tr("trainer_hub.side_hotkeys_title"))
+        self.side_info_title.setText(tr("trainer_hub.side_info_title"))
+        self.side_tip_title.setText(tr("trainer_hub.side_tip_title"))
+        self.side_tip_body.setText(tr("trainer_hub.side_tip_body"))
+        self.info_author_k.setText(tr("trainer_hub.info_author"))
+        self.info_ver_k.setText(tr("trainer_hub.info_version"))
+        self.info_origin_k.setText(tr("trainer_hub.info_origin"))
+        self.info_mode_k.setText(tr("trainer_hub.info_mode"))
+        self.info_build_k.setText(tr("trainer_hub.info_build"))
+        self.info_compat_k.setText(tr("trainer_hub.info_compat"))
+        self.side_details_btn.setText(tr("trainer_hub.view_details"))
+        self.side_hk_ov_lbl.setText(f"Alt+W — {tr('trainer_hub.hk_overlay')}")
+        self.side_hk_hud_lbl.setText(f"Alt+H — {tr('trainer_hub.hk_hud')}")
+        self._populate_adapter_combo()
         self._on_bridge_status_changed(self.bridge.get_status())
         for ps_id, tkey in _PLAYSTYLE_FILTERS:
             if ps_id in self._ps_btns:
@@ -1374,6 +1551,7 @@ class GameDetailView(QWidget):
         self.save_dir_edit.setText(g.save_dir)
         self.engine.load_game(g.id)
         self.bridge.load_native_game(g)
+        self._populate_adapter_combo()
         self._nexus_mods_cache = []
         self._populate_nexus_categories()
         self._refresh_trainers()
@@ -1430,6 +1608,7 @@ class GameDetailView(QWidget):
             self.attach_btn.setText(tr("game_detail.attach_btn"))
             self.attach_status.setText(tr("game_detail.status_detached"))
             self.attach_status.setStyleSheet("color: #A19BB8; font-size: 12px; font-weight: 600;")
+        self._on_bridge_status_changed(self.bridge.get_status())
 
     def _on_priority_change(self, _idx: int) -> None:
         if self.engine.is_attached:
@@ -1672,6 +1851,16 @@ class GameDetailView(QWidget):
             return
 
         self._option_meta = self.catalog_mgr.get_option_meta_map(self.game.id)
+        active_st = self.bridge.get_status()
+        if active_st.adapter_name != "native_vortex":
+            self.presets_bar_w.setVisible(False)
+            self.catalog_strip.setVisible(False)
+            self._render_bridge_features(self.bridge.get_features())
+            self._refresh_side_info_panel()
+            return
+        self.presets_bar_w.setVisible(True)
+        self.catalog_strip.setVisible(True)
+        self._refresh_side_info_panel()
         all_mods = self.db.list_trainer_mods(self.game.id)
         prefs = {p.feature_id: p for p in self.db.list_trainer_feature_prefs(self.game.id)}
         self._populate_trainer_categories(all_mods)
@@ -1968,6 +2157,194 @@ class GameDetailView(QWidget):
             self.ext_bar.setVisible(True)
         else:
             self.ext_bar.setVisible(False)
+        self.rt_status_desc.setText(st.message or tr(st_key))
+        self._refresh_side_info_panel()
+
+    def _is_aco_game(self, g: Optional[Game]) -> bool:
+        if not g:
+            return False
+        return (g.platform.lower() == "steam" and str(g.platform_id) == "812140") or "odyssey" in (g.title or "").lower()
+
+    def _populate_adapter_combo(self) -> None:
+        cur = str(self.adapter_combo.currentData() or "native_vortex")
+        self.adapter_combo.blockSignals(True)
+        self.adapter_combo.clear()
+        self.adapter_combo.addItem(tr("trainer_hub.adapter_native"), "native_vortex")
+        if self._is_aco_game(self.game):
+            self.adapter_combo.addItem(tr("trainer_hub.adapter_aco_engine"), "aco_engine_adapter")
+        idx = self.adapter_combo.findData(cur)
+        self.adapter_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.adapter_combo.blockSignals(False)
+
+    def _on_adapter_selected(self, _idx: int = 0) -> None:
+        if not self.game:
+            return
+        aid = str(self.adapter_combo.currentData() or "native_vortex")
+        if aid == "aco_engine_adapter":
+            ok, msg = self.bridge.load_aco_adapter(self.game)
+            self.status_toast.emit("success" if ok else "warning", msg)
+        else:
+            self.bridge.load_native_game(self.game)
+        self._refresh_trainers()
+
+    def _refresh_side_info_panel(self) -> None:
+        info = self.bridge.get_active_trainer_info()
+        self.info_author_v.setText(str(info.get("author") or "—"))
+        self.info_ver_v.setText(str(info.get("version") or "—"))
+        self.info_origin_v.setText(str(info.get("origin") or "—"))
+        mode = str(info.get("integration_mode") or "classified_only")
+        self.info_mode_v.setText(tr(f"runtime.mode_{mode}"))
+        if self.game:
+            inst = self.compat_engine.inspect_game_installation(self.game)
+            self.info_build_v.setText(inst.file_version or inst.product_version or tr("compat.version_unknown"))
+        else:
+            self.info_build_v.setText("—")
+        ev = str(info.get("compat_level") or "author_declared")
+        cs = str(info.get("compat_status") or "unconfirmed")
+        self.info_compat_v.setText(f"{tr(f'compat.{cs}')} · {tr(f'runtime.ev_{ev}')}")
+
+    def _show_active_trainer_details(self) -> None:
+        info = self.bridge.get_active_trainer_info()
+        lines = [
+            f"Trainer: {info.get('name', '—')}",
+            f"Author: {info.get('author', '—')}",
+            f"Version: {info.get('version', '—')}",
+            f"Origin: {info.get('origin', '—')}",
+            f"Integration Mode: {info.get('integration_mode', '—')}",
+            f"Compatibility: {info.get('compat_status', '—')} ({info.get('compat_level', '—')})",
+            f"State: {info.get('state', '—')}",
+            f"Status: {info.get('message', '—')}",
+        ]
+        QMessageBox.information(self, tr("trainer_hub.side_info_title"), "\n".join(lines))
+
+    def _render_bridge_features(self, features: list[TrainerFeature]) -> None:
+        q = self._active_feature_query.lower()
+        filtered = [
+            f for f in features
+            if not q or q in f.name.lower() or q in (f.description or "").lower() or q in (f.category or "").lower()
+        ]
+        # Populate category filter from real adapter features
+        cats = sorted({(f.category or "General") for f in features})
+        cur_c = self._active_cat_filter
+        self.trainer_cat_combo.blockSignals(True)
+        self.trainer_cat_combo.clear()
+        self.trainer_cat_combo.addItem(tr("trainer_hub.cat_all"), "all")
+        for c in cats:
+            self.trainer_cat_combo.addItem(_category_display_name(c), c)
+        cidx = self.trainer_cat_combo.findData(cur_c)
+        if cidx >= 0:
+            self.trainer_cat_combo.setCurrentIndex(cidx)
+        self.trainer_cat_combo.blockSignals(False)
+
+        if self._active_cat_filter not in ("all", "", "__pinned__", "__favorites__"):
+            filtered = [f for f in filtered if (f.category or "General").lower() == self._active_cat_filter.lower()]
+
+        conflicts = self.bridge.detect_hotkey_conflicts()
+        if conflicts:
+            details = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(conflicts.items()))
+            self.conflict_banner.setText(tr("trainer_hub.conflict_banner", details=details))
+            self.conflict_banner.setVisible(True)
+        else:
+            self.conflict_banner.setVisible(False)
+
+        grouped: dict[str, list[TrainerFeature]] = {}
+        for f in filtered:
+            grouped.setdefault(f.category or "General", []).append(f)
+        for cat in sorted(grouped.keys()):
+            items = grouped[cat]
+            sec = CollapsibleSection(
+                _category_display_name(cat),
+                active_count=sum(1 for x in items if x.state == "enabled"),
+                total_count=len(items),
+                expanded=True,
+                accent_color=TOKENS["purple_primary"],
+            )
+            for f in items:
+                sec.add_widget(self._create_bridge_feature_card(f))
+            self.mods_layout.addWidget(sec)
+
+    def _create_bridge_feature_card(self, f: TrainerFeature) -> QFrame:
+        is_on = f.state == "enabled"
+        card = QFrame()
+        card.setObjectName("CardActive" if is_on else "Card")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(14, 10, 14, 10)
+        row.setSpacing(12)
+
+        bolt = QLabel("⚡")
+        bolt.setStyleSheet(f"color: {TOKENS['neon_highlight']}; font-size: 14px;")
+        row.addWidget(bolt)
+
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        nm = QLabel(f.name)
+        nm.setStyleSheet(f"font-weight: 700; font-size: 13px; color: {TOKENS['text_primary']};")
+        desc_text = f.description + (f"  [{f.last_error}]" if f.last_error else "")
+        ds = QLabel(desc_text)
+        ds.setStyleSheet(f"font-size: 11px; color: {TOKENS['error'] if f.last_error else TOKENS['text_secondary']};")
+        ds.setWordWrap(True)
+        info.addWidget(nm)
+        info.addWidget(ds)
+        row.addLayout(info, 1)
+
+        if f.hotkey:
+            hk_lbl = QLabel(f.hotkey)
+            hk_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hk_lbl.setMinimumWidth(42)
+            hk_lbl.setStyleSheet(
+                f"background: {TOKENS['bg_secondary']}; border: 1px solid {TOKENS['border_strong']}; "
+                f"border-radius: 6px; padding: 3px 8px; font-family: 'Cascadia Code', monospace; "
+                f"font-size: 11px; color: {TOKENS['neon_highlight']};"
+            )
+            row.addWidget(hk_lbl)
+
+        if f.control_type == "choice" and f.choices:
+            cb = QComboBox()
+            for ch in f.choices:
+                cb.addItem(ch.get("label", ch.get("value", "")), ch.get("value", ""))
+            idx = cb.findData(str(f.target_value))
+            if idx >= 0:
+                cb.setCurrentIndex(idx)
+            cb.currentIndexChanged.connect(
+                lambda _i, fid=f.feature_id, box=cb: (self.bridge.set_parameter(fid, str(box.currentData() or "0")), None)
+            )
+            row.addWidget(cb)
+        elif f.control_type == "numeric":
+            sp = QDoubleSpinBox()
+            sp.setRange(f.min_value, f.max_value)
+            sp.setSingleStep(f.step)
+            sp.setDecimals(0)
+            try:
+                sp.setValue(float(f.target_value))
+            except ValueError:
+                sp.setValue(f.min_value)
+            sp.setFixedWidth(78)
+            sp.editingFinished.connect(
+                lambda fid=f.feature_id, spin=sp: (self.bridge.set_parameter(fid, spin.value()), None)
+            )
+            row.addWidget(sp)
+
+        if f.control_type == "readonly":
+            row.addWidget(StatusBadge(tr(f"runtime.state_{f.state}"), "neutral"))
+        else:
+            sw = ToggleSwitch(width=42, height=22)
+            sw.setCheckedSilent(is_on)
+            sw.toggled.connect(lambda checked, fid=f.feature_id, w=sw: self._toggle_bridge_feature(fid, checked, w))
+            self._toggle_widgets[f.feature_id] = sw
+            row.addWidget(sw)
+        return card
+
+    def _toggle_bridge_feature(self, feature_id: str, checked: bool, sw: ToggleSwitch) -> None:
+        if checked:
+            ok, msg = self.bridge.enable_feature(feature_id)
+            if not ok:
+                sw.setCheckedSilent(False)
+        else:
+            ok, msg = self.bridge.disable_feature(feature_id)
+            if not ok:
+                sw.setCheckedSilent(True)
+        self.status_toast.emit("success" if ok else "warn", msg)
+        self._refresh_trainers()
 
     def _on_trainer_search_changed(self, text: str) -> None:
         self._active_feature_query = text.strip()
